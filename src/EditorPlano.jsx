@@ -48,6 +48,19 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
   const aPlano = (sx, sy) => { const v = vista.current; return [(sx - v.x) / v.s, (sy - v.y) / v.s]; };
   const aPantalla = (p) => { const v = vista.current; return [p[0] * v.s + v.x, p[1] * v.s + v.y]; };
 
+  // Escaleras: sin imán a esquinas; solo ayuda a recto (0°/90°) si se va casi recto
+  const soloOrto = (p, previo) => {
+    if (!previo || !opciones.orto) return p;
+    const dx = p[0] - previo[0], dy = p[1] - previo[1];
+    const ang = Math.abs(Math.atan2(dy, dx) * 180 / Math.PI) % 90;
+    return ang < 4 || ang > 86 ? (Math.abs(dx) > Math.abs(dy) ? [p[0], previo[1]] : [previo[0], p[1]]) : p;
+  };
+  // las cuatro esquinas de una escalera (en píxeles del plano)
+  const esquinasEscalera = (e) => {
+    const L = dist(e.a, e.b) || 1, n = [-(e.b[1] - e.a[1]) / L, (e.b[0] - e.a[0]) / L], h = e.ancho / esc / 2;
+    return ['a', 'b'].flatMap((k) => [1, -1].map((sg) => ({ k, sg, p: [e[k][0] + n[0] * h * sg, e[k][1] + n[1] * h * sg] })));
+  };
+
   // ---------- Imán: a extremos, vértices y ortogonal ----------
   const imanar = (p, previo, contraMuro = false) => {
     const v = vista.current, tol = SNAP_PX / v.s;
@@ -147,7 +160,13 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
       if (r.d < m.espesor / esc / 2 + tol) return { modo: 'hueco', el, m, t0: el.t0, tIni: r.t };
     }
     if (el.tipo === 'pilar' && Math.abs(pp[0] - el.centro[0]) <= el.ancho / esc / 2 + tol && Math.abs(pp[1] - el.centro[1]) <= el.fondo / esc / 2 + tol) return { modo: 'pilar', el, inicio: pp };
-    if (el.tipo === 'escalera') for (const k of ['a', 'b']) if (dist(el[k], pp) < tol) return { modo: 'punta', el, k, otro: el[k === 'a' ? 'b' : 'a'] };
+    if (el.tipo === 'escalera') {
+      for (const k of ['a', 'b']) if (dist(el[k], pp) < tol * 0.8) return { modo: 'punta', el, k, otro: el[k === 'a' ? 'b' : 'a'] };
+      const q = esquinasEscalera(el).find((c) => dist(c.p, pp) < tol * 0.8);
+      if (q) return { modo: 'esquina', el, k: q.k, sg: q.sg, otro: el[q.k === 'a' ? 'b' : 'a'] };
+      const r = proyectar(pp, el.a, el.b);
+      if (r.d <= el.ancho / esc / 2 + tol * 0.3 && r.t >= 0 && r.t <= 1) return { modo: 'escalera', el, inicio: pp };
+    }
     if (el.tipo === 'zona' || el.tipo === 'forjado' || el.tipo === 'barandilla') {
       const i = el.puntos.findIndex((q) => dist(q, pp) < tol);
       if (i >= 0) return { modo: 'vertice', el, i };
@@ -225,8 +244,29 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
     } else if (ed.modo === 'pilar') {
       const c = imanEdicion([ed.el.centro[0] + pp[0] - ed.inicio[0], ed.el.centro[1] + pp[1] - ed.inicio[1]], null, []);
       actualizar((o) => { const z = plantaActiva(o).elementos.find((x) => x.id === ed.el.id); if (z) z.centro = c; }, !primero);
+    } else if (ed.modo === 'escalera') {
+      const dx = pp[0] - ed.inicio[0], dy = pp[1] - ed.inicio[1];
+      actualizar((o) => { const z = plantaActiva(o).elementos.find((x) => x.id === ed.el.id); if (z) { z.a = [ed.el.a[0] + dx, ed.el.a[1] + dy]; z.b = [ed.el.b[0] + dx, ed.el.b[1] + dy]; } }, !primero);
+    } else if (ed.modo === 'esquina') {
+      // arrastrar una esquina: cambia el largo por ese extremo y el ancho por ese lado (el otro lado queda fijo)
+      const e = ed.el, fin = e[ed.k], L = dist(ed.otro, fin);
+      const u = [(fin[0] - ed.otro[0]) / L, (fin[1] - ed.otro[1]) / L];
+      const n = ed.k === 'b' ? [-u[1], u[0]] : [u[1], -u[0]]; // misma normal que esquinasEscalera
+      const largo = Math.max(0.5 / esc, (pp[0] - ed.otro[0]) * u[0] + (pp[1] - ed.otro[1]) * u[1]);
+      const lado = ed.sg * ((pp[0] - ed.otro[0]) * n[0] + (pp[1] - ed.otro[1]) * n[1]); // px desde el eje
+      const h0 = e.ancho / esc / 2;
+      const ancho = Math.round(Math.max(0.4, (lado + h0) * esc) * 100) / 100;
+      const corr = ed.sg * (ancho / esc - 2 * h0) / 2; // el eje se desplaza la mitad de lo que crece
+      const sh = (p) => [p[0] + n[0] * corr, p[1] + n[1] * corr];
+      const nuevoFin = sh([ed.otro[0] + u[0] * largo, ed.otro[1] + u[1] * largo]), nuevoOtro = sh(ed.otro);
+      ed.medida = { texto: `${fmt(largo * esc)} m × ${fmt(ancho)} m`, en: [(nuevoFin[0] + nuevoOtro[0]) / 2, (nuevoFin[1] + nuevoOtro[1]) / 2] };
+      actualizar((o) => {
+        const z = plantaActiva(o).elementos.find((x) => x.id === e.id);
+        if (!z) return;
+        z[ed.k] = nuevoFin; z[ed.k === 'a' ? 'b' : 'a'] = nuevoOtro; z.ancho = ancho;
+      }, !primero);
     } else if (ed.modo === 'punta') {
-      const q = imanEdicion(pp, ed.otro, []);
+      const q = soloOrto(pp, ed.otro);
       if (dist(q, ed.otro) * esc < 0.5) return;
       ed.medida = { a: ed.otro, b: q };
       actualizar((o) => { const z = plantaActiva(o).elementos.find((x) => x.id === ed.el.id); if (z) z[ed.k] = q; }, !primero);
@@ -304,13 +344,13 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
     if (h === 'escalera') {
       const c = cadenaRef.current;
       const prev = c?.puntos.at(-1);
-      const { p } = imanar(pBruto, prev);
+      const p = soloOrto(pBruto, prev);
       if (!c) { setCadena({ tipo: 'escalera', puntos: [p] }); return; }
       if (dist(p, prev) * esc < 0.5) { avisar('El tramo es muy corto: toca más lejos el final de la escalera.'); return; }
       const e = nuevaEscalera(prev, p, opciones.escaleraAncho, planta.altura);
       actualizar((o) => { plantaActiva(o).elementos.push(e); });
       setCadena(null);
-      avisar(`Escalera de ${peldanos(e)} peldaños añadida.`);
+      avisar(`Escalera de ${peldanos(e)} peldaños añadida. Con «Mover y elegir»: arrástrala para moverla, los círculos la alargan y los cuadrados de las esquinas cambian largo y ancho.`);
       return;
     }
     if (h === 'barandilla') {
@@ -467,7 +507,10 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
       const asa = (p) => { g.beginPath(); g.arc(p[0], p[1], 11 * px, 0, Math.PI * 2); g.fillStyle = '#ffc400'; g.fill(); g.lineWidth = 3 * px; g.strokeStyle = '#111'; g.stroke(); };
       if (el?.tipo === 'muro') { asa(el.a); asa(el.b); }
       if (el?.tipo === 'zona' || el?.tipo === 'forjado' || el?.tipo === 'barandilla') el.puntos.forEach(asa);
-      if (el?.tipo === 'escalera') { asa(el.a); asa(el.b); }
+      if (el?.tipo === 'escalera') {
+        asa(el.a); asa(el.b);
+        for (const c of esquinasEscalera(el)) { g.fillStyle = '#ffc400'; g.strokeStyle = '#111'; g.lineWidth = 3 * px; const r = 9 * px; g.fillRect(c.p[0] - r, c.p[1] - r, 2 * r, 2 * r); g.strokeRect(c.p[0] - r, c.p[1] - r, 2 * r, 2 * r); }
+      }
       const md = st.current.edicion?.medida;
       if (md?.a) rotulo(g, `${fmt(dist(md.a, md.b) * esc)} m`, (md.a[0] + md.b[0]) / 2, (md.a[1] + md.b[1]) / 2, px);
       else if (md?.texto) rotulo(g, md.texto, md.en[0], md.en[1], px);
