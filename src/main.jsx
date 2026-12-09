@@ -9,8 +9,9 @@ import '@fontsource-variable/schibsted-grotesk';
 import './estilos.css';
 import './temas.css';
 
-// estilo elegido en este dispositivo (se aplica antes de pintar para que no parpadee)
-document.documentElement.dataset.tema = localStorage.getItem('visor-tema') || 'obra';
+// Estilo elegido por Ricardo: Cianotipo. Se aplica una vez aunque antes probara otro.
+try { if (localStorage.getItem('visor-tema-elegido') !== 'cianotipo') { localStorage.setItem('visor-tema', 'cianotipo'); localStorage.setItem('visor-tema-elegido', 'cianotipo'); } } catch {}
+document.documentElement.dataset.tema = (() => { try { return localStorage.getItem('visor-tema'); } catch { return null; } })() || 'cianotipo';
 
 createRoot(document.getElementById('root')).render(<App />);
 

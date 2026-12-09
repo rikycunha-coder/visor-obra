@@ -16,8 +16,8 @@ export default defineConfig({
         short_name: 'Obra 3D',
         description: 'Maqueta 3D de obra con materiales y colores RAL para la visita con la D.F.',
         lang: 'es',
-        theme_color: '#111111',
-        background_color: '#f4f1ea',
+        theme_color: '#0a1a2c',
+        background_color: '#0d2137',
         display: 'standalone',
         orientation: 'any',
         icons: [{ src: 'icono.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }]

@@ -31,7 +31,7 @@ const HERRAMIENTAS = [
 ];
 
 const TEMAS = [
-  ['obra', 'Obra (actual)', '#f6f4ef', '#ffd400'],
+  ['obra', 'Obra (el de antes)', '#f6f4ef', '#ffd400'],
   ['hormigon', 'Hormigón', '#dcdfe2', '#ff5b14'],
   ['cianotipo', 'Cianotipo', '#0d2137', '#8fe3ff'],
   ['estudio', 'Estudio', '#ffffff', '#1e6b57'],
@@ -62,7 +62,7 @@ export default function App() {
   const [menu, setMenu] = useState(false);
   const [verPlantas, setVerPlantas] = useState(false);
   const [ocupado, setOcupado] = useState('');
-  const [tema, setTemaEstado] = useState(() => document.documentElement.dataset.tema || 'obra');
+  const [tema, setTemaEstado] = useState(() => document.documentElement.dataset.tema || 'cianotipo');
   function setTema(t) { setTemaEstado(t); document.documentElement.dataset.tema = t; try { localStorage.setItem('visor-tema', t); } catch {} }
   const cadenaRef = useRef(null);
   const [cadena, setCadena] = useState(null);
