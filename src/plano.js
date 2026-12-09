@@ -1,9 +1,9 @@
 // Convierte el archivo del plano (PDF o imagen) en una imagen nítida sobre la que trazar.
 import * as pdfjs from 'pdfjs-dist';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { comprimirImagen } from './util.js';
 
-pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+// el trabajador de PDF.js va como archivo propio (.js) para que lo sirva cualquier alojamiento
+pdfjs.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js', document.baseURI).href;
 const LADO_MAX = 4000; // píxeles del lado mayor: suficiente para trazar con precisión sin agotar la tablet
 
 export async function paginasPdf(file) {
