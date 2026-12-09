@@ -6,6 +6,7 @@ import { plantaActiva } from './modelo.js';
 import { fmt, fm2, uid, comprimirImagen } from './util.js';
 import { dibujarCelda, APAREJOS } from './texturas.js';
 import { EstadosCara, Recortador } from './Fotos.jsx';
+import { OpcionesAB } from './Visita.jsx';
 import { TIPOS_MATERIAL, COLOR_TIPO, deducir, leerPresupuesto } from './presupuesto.js';
 
 export const RAL_MAP = Object.fromEntries(RAL.map(([c, n, h]) => [c, { codigo: c, nombre: n, hex: h }]));
@@ -254,6 +255,7 @@ export function PanelSuperficie({ obra, planta, seleccion, setSeleccion, actuali
               <button className="btn" onClick={() => irA('ral')}>Elegir RAL</button>
               <button className="btn" onClick={() => irA('materiales')}>Elegir material</button>
             </div>
+            {seleccion.cara && <OpcionesAB el={el} cara={cara} obra={obra} actualizar={actualizar} />}
             {seleccion.cara && <EstadosCara el={el} caras={[cara]} actualizar={actualizar} />}
           </div>
         );

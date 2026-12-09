@@ -37,6 +37,7 @@ export function nuevaObra(nombre = 'Obra nueva') {
     fases: [...FASES_DEFECTO],
     materiales: [],
     fotos: [],
+    visitas: [],
     ralFavoritos: ['9010', '9016', '7016', '1013', '7035'],
     plantas: [nuevaPlanta('Planta baja')]
   };
@@ -199,3 +200,42 @@ export function fechasObra(obra) {
   return [...s].filter(Boolean).sort();
 }
 export const nuevaFoto = (src, w, h, fecha) => ({ id: uid('fo'), src, w, h, fecha, nota: '', plantaId: null, vista: null });
+
+// ----- Fase 3: recintos, opciones A/B y aprobaciones -----
+// Recinto (zona de pavimento) al que da una superficie, para agrupar la ficha por zonas
+export function recintoDe(planta, el, cara) {
+  const esc = planta.escala || 1;
+  const zonas = planta.elementos.filter((e) => e.tipo === 'zona' && e.tipoZona === 'pavimento');
+  const dentro = (p) => zonas.find((z) => puntoEnPoligonoM(p, z.puntos));
+  if (el.tipo === 'zona') return el.tipoZona === 'pavimento' ? el : dentro(centroide(el.puntos)) || null;
+  if (el.tipo === 'muro' || el.tipo === 'hueco') {
+    const m = el.tipo === 'hueco' ? planta.elementos.find((x) => x.id === el.muroId) : el;
+    if (!m) return null;
+    const L = dist(m.a, m.b) || 1, n = [-(m.b[1] - m.a[1]) / L, (m.b[0] - m.a[0]) / L];
+    const s = cara === 'B' ? -1 : 1, off = (m.espesor / 2 + 0.12) / esc;
+    // en un hueco, el punto va sobre el propio hueco
+    const t = el.tipo === 'hueco' ? (el.t0 + el.ancho / 2) / esc / L : 0.5;
+    const c = [m.a[0] + (m.b[0] - m.a[0]) * t, m.a[1] + (m.b[1] - m.a[1]) * t];
+    return dentro([c[0] + n[0] * off * s, c[1] + n[1] * off * s]) || (el.tipo === 'hueco' ? dentro([c[0] - n[0] * off, c[1] - n[1] * off]) : null) || null;
+  }
+  if (el.tipo === 'pilar') return dentro(el.centro) || null;
+  if (el.tipo === 'escalera') return dentro([(el.a[0] + el.b[0]) / 2, (el.a[1] + el.b[1]) / 2]) || null;
+  if (el.tipo === 'barandilla') return dentro(el.puntos[0]) || null;
+  return null;
+}
+const centroide = (ps) => [ps.reduce((s, p) => s + p[0], 0) / ps.length, ps.reduce((s, p) => s + p[1], 0) / ps.length];
+function puntoEnPoligonoM(p, ps) {
+  let d = false;
+  for (let i = 0, j = ps.length - 1; i < ps.length; j = i++) {
+    const [xi, yi] = ps[i], [xj, yj] = ps[j];
+    if ((yi > p[1]) !== (yj > p[1]) && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) d = !d;
+  }
+  return d;
+}
+export const APROBADOS = ['aprobado', 'pedido', 'ejecucion', 'terminado'];
+// Última decisión de la D.F. sobre una superficie (en cualquier visita)
+export function decisionDe(obra, elId, cara) {
+  let r = null;
+  for (const v of obra.visitas || []) for (const d of v.decisiones) if (d.elId === elId && d.cara === cara && (!r || d.cuando > r.cuando)) r = { ...d, visita: v };
+  return r;
+}

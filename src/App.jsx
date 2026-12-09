@@ -10,6 +10,9 @@ import { cargarPlano } from './plano.js';
 import { detectarMuros } from './deteccion.js';
 import { PanelFotos, Comparador, Recortador, BarraTiempo } from './Fotos.jsx';
 import { hoy } from './modelo.js';
+import { BarraVisita, FichaVisita } from './Visita.jsx';
+import { fichaPDF, cantidadesExcel, actaPDF } from './salidas.js';
+import { comprimirImagen } from './util.js';
 window.__detectarMuros = detectarMuros; // para pruebas automáticas
 import { fmt, fm, fm2, parseNum, perimetro, areaPoligono } from './util.js';
 import { Icono } from './iconos.jsx';
@@ -39,6 +42,7 @@ export default function App() {
   const [tiempo, setTiempo] = useState({ activa: false, fecha: hoy(), modo: 'obra' });
   const [fotoComp, setFotoComp] = useState(null); // { id, anclando }
   const [recorteFoto, setRecorteFoto] = useState(null);
+  const [visitaId, setVisitaId] = useState(null);
   const [pincel, setPincel] = useState(null);
   const [propuestas, setPropuestas] = useState([]);
   const [guardado, setGuardado] = useState('');
@@ -232,6 +236,38 @@ export default function App() {
       if (seleccion?.cara) { aplicar(seleccion, item); avisar(`Aplicado ${nombreItem(item)}. Toca más superficies para seguir aplicándolo.`); }
     }
   );
+  // ---------- Visita con la D.F. ----------
+  const visita = visitaId && obra.visitas?.find((v) => v.id === visitaId);
+  const empezarVisita = async () => {
+    if (!obra.plantas.some((p) => p.escala)) { avisar('Primero traza la planta: la visita se hace sobre la maqueta 3D.'); return; }
+    const ultima = obra.visitas?.at(-1);
+    const r = await pedir({ titulo: 'Empezar visita con la D.F.', texto: 'Las decisiones quedarán registradas con la hora y quién las toma.', campos: [
+      { id: 'fecha', etiqueta: 'Fecha de la visita (aaaa-mm-dd)', valor: hoy() },
+      { id: 'asistentes', etiqueta: 'Asistentes, separados por comas', valor: ultima?.asistentes.join(', ') || 'Dirección de obra, Dirección de ejecución, Encargado' }
+    ], ok: 'Empezar visita' });
+    if (!r) return;
+    const v = { id: 'v' + Date.now().toString(36), fecha: /^\d{4}-\d{2}-\d{2}$/.test(r.fecha || '') ? r.fecha : hoy(), asistentes: (r.asistentes || '').split(',').map((x) => x.trim()).filter(Boolean), decisiones: [], capturas: [] };
+    actualizar((o) => { o.visitas = [...(o.visitas || []), v]; });
+    setVisitaId(v.id); setVista('3d'); setPincel(null); setSeleccion(null); setFotoComp(null); setTiempo((t) => ({ ...t, activa: false })); setPropuestas([]);
+  };
+  const capturaActa = async () => {
+    const src = visor.current?.captura();
+    if (!src) return;
+    const r = await comprimirImagen(src, 1600, 0.82);
+    actualizar((o) => { o.visitas.find((x) => x.id === visitaId).capturas.push({ src: r.src, w: r.w, h: r.h, cuando: new Date().toISOString(), nota: '' }); });
+    avisar('Captura guardada para el acta.');
+  };
+  const terminarVisita = async () => {
+    const v = visita;
+    setVisitaId(null); setSeleccion(null);
+    const r = await pedir({ titulo: 'Visita terminada', texto: `${v.decisiones.length} decisiones y ${v.capturas.length} capturas guardadas. ¿Descargas el acta en PDF?`, ok: 'Descargar acta' });
+    if (r) await salida(() => actaPDF(obra, v), 'Acta descargada.');
+  };
+  const salida = async (fn, ok) => {
+    setOcupado('Preparando el documento…');
+    try { const n = await fn(); avisar(typeof ok === 'function' ? ok(n) : ok); } catch (e) { avisar('No se pudo generar: ' + e.message, 'error'); } finally { setOcupado(''); }
+  };
+
   // ---------- Fotos ----------
   const comparar = (id) => {
     const f = obra.fotos?.find((x) => x.id === id);
@@ -269,9 +305,10 @@ export default function App() {
   const hayPlano = !!planta.plano;
 
   return (
-    <div className={'app vista-' + vista}>
+    <div className={'app vista-' + vista + (visita ? ' en-visita' : '')}>
       {/* ---------- Barra superior ---------- */}
-      <header className="barra">
+      {visita && <BarraVisita visita={visita} captura={capturaActa} terminar={terminarVisita} />}
+      <header className="barra" hidden={!!visita}>
         <button className="btn-icono" onClick={() => setMenu(!menu)} aria-label="Menú de la obra"><Icono n="menu" /></button>
         <div className="titulo-obra">
           <b>{obra.nombre}</b>
@@ -282,6 +319,7 @@ export default function App() {
           <button role="tab" aria-selected={vista === '3d'} className={vista === '3d' ? 'on' : ''} onClick={() => { setVista('3d'); setPropuestas([]); }} disabled={!planta.escala}><Icono n="cubo" /> Maqueta 3D</button>
         </div>
         <span className="hueco" />
+        <button className="btn-visita" onClick={empezarVisita}>Visita D.F.</button>
         <button className="btn-icono" onClick={deshacer} aria-label="Deshacer"><Icono n="deshacer" /><small>Deshacer</small></button>
         <span className={'guardado ' + guardado}>{guardado === 'ok' ? 'Guardado en el dispositivo' : guardado === 'error' ? 'No se pudo guardar' : 'Guardando…'}</span>
       </header>
@@ -300,6 +338,13 @@ export default function App() {
               if (r) actualizar((o) => { o.nombre = r.nombre || o.nombre; plantaActiva(o).nombre = r.planta || plantaActiva(o).nombre; if (r.altura > 0) plantaActiva(o).altura = r.altura; });
             }}>Nombre y altura de planta</button>
             <button className="btn ancho" onClick={() => { setMenu(false); entradaPlano.current.click(); }}>{hayPlano ? 'Cambiar el plano (se mantiene lo trazado)' : 'Subir plano'}</button>
+            <h3>Para la D.F. y la oficina</h3>
+            <button className="btn ancho" onClick={() => { setMenu(false); salida(() => fichaPDF(obra, true), (n) => `Ficha descargada (${n} superficies aprobadas).`); }}>Ficha PDF de acabados aprobados</button>
+            <button className="btn ancho" onClick={() => { setMenu(false); salida(() => fichaPDF(obra, false), (n) => `Ficha descargada (${n} superficies).`); }}>Ficha PDF de todo lo propuesto</button>
+            <button className="btn ancho" onClick={() => { setMenu(false); salida(() => cantidadesExcel(obra), (n) => `Excel descargado (${n} acabados).`); }}>Cantidades por material en Excel</button>
+            {(obra.visitas || []).slice(-4).reverse().map((v) => (
+              <button key={v.id} className="btn ancho" onClick={() => { setMenu(false); salida(() => actaPDF(obra, v), 'Acta descargada.'); }}>Acta de la visita del {new Date(v.fecha + 'T12:00:00').toLocaleDateString('es-ES')} ({v.decisiones.length} decisiones)</button>
+            ))}
             <h3>Archivo de la obra</h3>
             <button className="btn ancho primario" onClick={async () => { setMenu(false); try { await exportarObra(obra); avisar('Obra exportada en un archivo .obra.json'); } catch { avisar('No se pudo descargar el archivo.', 'error'); } }}>Exportar obra completa</button>
             <button className="btn ancho" onClick={() => { setMenu(false); entradaObra.current.click(); }}>Importar obra desde archivo</button>
@@ -387,7 +432,8 @@ export default function App() {
         <main className="cuerpo">
           <div className="centro-lienzo">
             <Visor3D ref={visor} obra={obra} planta={planta} capas={capas} seleccion={seleccion} onTocar={tocar3D} tiempo={tiempo} fotoActiva={fotoComp?.id} />
-            {!tiempo.activa && !fotoComp && <button className="btn boton-tiempo" onClick={() => setTiempo({ ...tiempo, activa: true })}>Línea de tiempo</button>}
+            {visita && !fotoComp && <FichaVisita key={seleccion ? seleccion.elId + seleccion.cara : 'nada'} obra={obra} visita={visita} seleccion={seleccion} actualizar={actualizar} cerrar={() => setSeleccion(null)} avisar={avisar} />}
+            {!tiempo.activa && !fotoComp && !visita && <button className="btn boton-tiempo" onClick={() => setTiempo({ ...tiempo, activa: true })}>Línea de tiempo</button>}
             {tiempo.activa && !fotoComp && <BarraTiempo obra={obra} tiempo={tiempo} setTiempo={setTiempo} />}
             {fotoComp && obra.fotos?.find((f) => f.id === fotoComp.id) && (
               <Comparador key={fotoComp.id + fotoComp.anclando} foto={obra.fotos.find((f) => f.id === fotoComp.id)} anclando={fotoComp.anclando} visor={visor}
@@ -401,7 +447,7 @@ export default function App() {
               </div>
             )}
           </div>
-          <aside className="lateral ancho">
+          <aside className="lateral ancho" hidden={!!visita}>
             <div className="pestanas" role="tablist">
               {[['capas', 'Capas'], ['ral', 'RAL'], ['materiales', 'Materiales'], ['fotos', 'Fotos'], ['superficie', 'Superficie']].map(([k, n]) => (
                 <button key={k} role="tab" aria-selected={pestana === k} className={pestana === k ? 'on' : ''} onClick={() => setPestana(k)}>{n}</button>
