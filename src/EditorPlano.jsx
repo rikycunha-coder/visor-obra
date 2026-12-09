@@ -53,13 +53,12 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
     const v = vista.current, tol = SNAP_PX / v.s;
     let mejor = null;
     const prueba = (q) => { const d = dist(p, q); if (d < tol && (!mejor || d < mejor.d)) mejor = { d, q }; };
-    // los pilares suelen ir dentro de los muros: se eligen antes que el muro
-    for (const e of planta.elementos) if (e.tipo === 'pilar' && esc && Math.abs(p[0] - e.centro[0]) <= e.ancho / esc / 2 + tol / 2 && Math.abs(p[1] - e.centro[1]) <= e.fondo / esc / 2 + tol / 2) return e;
     for (const e of planta.elementos) {
       if (e.tipo === 'muro') { prueba(e.a); prueba(e.b); }
       if (e.tipo === 'zona' || e.tipo === 'forjado') e.puntos.forEach(prueba);
     }
     (cadenaRef.current?.puntos || []).forEach(prueba);
+    for (const w of propuestas) if (!w.descartada) { prueba(w.a); prueba(w.b); } // para unir con lo detectado
     if (mejor) return { p: [...mejor.q], tipo: 'punto' };
     if (previo && opciones.orto) {
       const dx = p[0] - previo[0], dy = p[1] - previo[1];
@@ -372,7 +371,8 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
 
   const tocarPropuesta = (p) => {
     const tol = 20 / vista.current.s;
-    const i = propuestas.findIndex((w) => proyectar(p, w.a, w.b).d < tol + w.espesor / esc / 2);
+    let i = -1, mejor = Infinity;
+    propuestas.forEach((w, k) => { const d = proyectar(p, w.a, w.b).d - w.espesor / esc / 2; if (d < tol && d < mejor) { mejor = d; i = k; } });
     if (i >= 0) setPropuestas(propuestas.map((w, k) => (k === i ? { ...w, descartada: !w.descartada } : w)));
   };
 
@@ -477,6 +477,7 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
       g.strokeStyle = w.descartada ? 'rgba(120,120,120,0.5)' : COL.prop; g.lineWidth = Math.max(w.espesor / esc, 3 * px);
       g.globalAlpha = w.descartada ? 0.4 : 0.55; g.setLineDash([10 * px, 6 * px]);
       g.beginPath(); g.moveTo(...w.a); g.lineTo(...w.b); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+      if (w.descartada) { const m = [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2], r = 7 * px; g.strokeStyle = '#d0021b'; g.lineWidth = 3 * px; g.beginPath(); g.moveTo(m[0] - r, m[1] - r); g.lineTo(m[0] + r, m[1] + r); g.moveTo(m[0] + r, m[1] - r); g.lineTo(m[0] - r, m[1] + r); g.stroke(); }
       const L = dist(w.a, w.b), u = [(w.b[0] - w.a[0]) / L, (w.b[1] - w.a[1]) / L];
       for (const h of w.huecos || []) {
         const p0 = [w.a[0] + u[0] * h.t0 / esc, w.a[1] + u[1] * h.t0 / esc], p1 = [w.a[0] + u[0] * (h.t0 + h.ancho) / esc, w.a[1] + u[1] * (h.t0 + h.ancho) / esc];

@@ -332,10 +332,20 @@ export default function App() {
             {propuestas.length > 0 ? (
               <div className="panel-cuerpo">
                 <h2>Muros detectados</h2>
-                <p>He propuesto <b>{propuestas.length}</b> muros en naranja. Toca uno en el plano para descartarlo (se pone gris) o recuperarlo.</p>
-                <p className="ayuda">Es una propuesta automática: revisa que coinciden con el plano. Los que falten trázalos a mano.</p>
-                <button className="btn primario ancho" onClick={aceptarPropuestas}>Aceptar {propuestas.filter((w) => !w.descartada).length} muros</button>
-                <button className="btn ancho" onClick={() => setPropuestas([])}>Descartar la propuesta</button>
+                {herramienta === 'muro' ? <>
+                  <p><b>Añadiendo los que faltan.</b> Toca donde empieza el muro y donde acaba. Se quedan guardados aunque luego descartes la propuesta.</p>
+                  <button className="btn primario ancho" onClick={() => { cadenaRef.current = null; setCadena(null); setHerramienta('mover'); }}>Seguir revisando la propuesta</button>
+                </> : <>
+                  <p><b>{propuestas.filter((w) => !w.descartada).length}</b> de {propuestas.length} marcados (naranja). Toca un muro en el plano para quitarlo (se pone gris) o volver a ponerlo.</p>
+                  <div className="fila-botones">
+                    <button className="btn" onClick={() => setPropuestas(propuestas.map((w) => ({ ...w, descartada: true })))}>Quitar todos</button>
+                    <button className="btn" onClick={() => setPropuestas(propuestas.map((w) => ({ ...w, descartada: false })))}>Marcar todos</button>
+                  </div>
+                  <p className="ayuda">Si son pocos los buenos, pulsa «Quitar todos» y toca solo los que quieras.</p>
+                  <button className="btn ancho" onClick={() => { setSeleccion(null); setHerramienta('muro'); }}>+ Añadir un muro que no ha detectado</button>
+                  <button className="btn primario ancho" onClick={aceptarPropuestas}>Aceptar {propuestas.filter((w) => !w.descartada).length} muros</button>
+                  <button className="btn ancho" onClick={() => setPropuestas([])}>Descartar la propuesta</button>
+                </>}
               </div>
             ) : nSel ? (
               <Propiedades el={nSel} planta={planta} obra={obra} actualizar={actualizar} borrar={borrarSeleccion} cerrar={() => setSeleccion(null)} />
