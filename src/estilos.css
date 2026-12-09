@@ -294,3 +294,17 @@ dd.grande { font-size: 22px; }
 .tema-op.on { border-color: var(--acento); box-shadow: 0 0 0 2px var(--acento); }
 .tema-muestra { width: 32px; height: 32px; border-radius: 8px; border: 1px solid #0003; display: grid; place-items: end; overflow: hidden; flex: none; }
 .tema-muestra i { width: 100%; height: 10px; }
+
+/* Importar DWG/DXF */
+.aviso-cad { border: 2px solid #e0a100; background: #fff6d6; color: #2a2100; border-radius: var(--radio); padding: 12px 14px; margin: 10px 0; line-height: 1.4; }
+.aviso-cad ul { margin: 6px 0 6px 20px; padding: 0; }
+.capas-cad { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 14px; }
+.chip-capa { min-height: 48px; padding: 6px 14px; border-radius: 999px; border: 2px solid var(--linea); background: var(--superficie); color: inherit; font: inherit; font-weight: 700; cursor: pointer; }
+.chip-capa small { opacity: .65; margin-left: 4px; font-weight: 600; }
+.chip-capa.on { background: var(--acento); border-color: var(--acento); color: var(--acento-texto); }
+.chip-capa.mas { border-style: dashed; }
+.dibujos-cad { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin: 8px 0 14px; }
+.dibujo-cad { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 2px solid var(--linea); border-radius: var(--radio); background: var(--superficie); color: inherit; font: inherit; font-weight: 700; cursor: pointer; text-align: left; }
+.dibujo-cad img { width: 100%; height: 150px; object-fit: contain; background: #fff; border-radius: 6px; }
+.dibujo-cad small { font-weight: 600; opacity: .7; margin-left: 6px; }
+.dibujo-cad:hover, .dibujo-cad:focus-visible { border-color: var(--acento); }

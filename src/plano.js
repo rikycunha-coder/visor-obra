@@ -49,8 +49,8 @@ export async function cargarPlano(file, elegirPagina) {
     const r = await renderizarPagina(pdf, n);
     return { ...r, nombreArchivo: `${file.name}${pdf.numPages > 1 ? ` (pág. ${n})` : ''}`, paginas: pdf.numPages, pagina: n };
   }
-  if (/\.(dwg|dxf|ifc)$/i.test(file.name)) {
-    throw new Error('Los archivos DWG, DXF e IFC todavía no se pueden abrir aquí. Saca un PDF desde AutoCAD con «Trazar» → «DWG to PDF» y súbelo.');
+  if (/\.ifc$/i.test(file.name)) {
+    throw new Error('Los archivos IFC todavía no se pueden abrir aquí. Sube el plano en DWG, DXF o PDF.');
   }
   if (!file.type.startsWith('image/')) throw new Error('Sube el plano en PDF o como imagen (JPG o PNG).');
   const r = await comprimirImagen(file, LADO_MAX, 0.9);

@@ -7,6 +7,7 @@ import { nuevaObra, nuevaPlanta, nuevoHueco, TIPOS_MURO, TIPOS_ZONA, CAPITULOS, 
 import { plantaActiva, partirMuro, cambiarLargo } from './modelo.js';
 import { cargarLocal, guardarLocal, exportarObra, leerArchivoObra, pedirPersistencia } from './almacen.js';
 import { cargarPlano } from './plano.js';
+import ImportarCad from './ImportarCad.jsx';
 import { detectarMuros } from './deteccion.js';
 import { PanelFotos, Comparador, Recortador, BarraTiempo } from './Fotos.jsx';
 import { hoy } from './modelo.js';
@@ -62,6 +63,7 @@ export default function App() {
   const [menu, setMenu] = useState(false);
   const [verPlantas, setVerPlantas] = useState(false);
   const [ocupado, setOcupado] = useState('');
+  const [importCad, setImportCad] = useState(null); // { cad, nombre }
   const [tema, setTemaEstado] = useState(() => document.documentElement.dataset.tema || 'cianotipo');
   function setTema(t) { setTemaEstado(t); document.documentElement.dataset.tema = t; try { localStorage.setItem('visor-tema', t); } catch {} }
   const cadenaRef = useRef(null);
@@ -133,6 +135,16 @@ export default function App() {
   // ---------- Plano ----------
   const subirPlano = async (file) => {
     if (!file) return;
+    if (/\.(dwg|dxf)$/i.test(file.name)) {
+      setOcupado('Abriendo el plano de AutoCAD…');
+      try {
+        const { leerCad } = await import('./cad.js');
+        const cad = await leerCad(file);
+        setImportCad({ cad, nombre: file.name });
+      } catch (e) { avisar(e.message || 'No se pudo abrir el archivo.', 'error'); }
+      finally { setOcupado(''); }
+      return;
+    }
     setOcupado('Preparando el plano…');
     try {
       const plano = await cargarPlano(file, async (total) => {
@@ -156,6 +168,30 @@ export default function App() {
     } catch (e) {
       avisar(e.message, 'error');
     } finally { setOcupado(''); }
+  };
+  const importarDeCad = async ({ zona, capasMuro }) => {
+    const { cad, nombre } = importCad;
+    if (planta.elementos.length) {
+      const r = await pedir({ titulo: '¿Cambiar el plano de esta planta?', texto: `«${planta.nombre}» ya tiene ${planta.elementos.length} elementos trazados sobre otro plano. Con el plano de AutoCAD cambian las posiciones, así que se borrarán.`, ok: 'Borrar y usar el DWG', peligro: true });
+      if (!r) return;
+    }
+    setImportCad(null);
+    setOcupado('Dibujando el plano y buscando muros…');
+    try {
+      const { dibujarZona, murosDesdeCad } = await import('./cad.js');
+      const dib = dibujarZona(cad, zona, { capasMuro });
+      const muros = murosDesdeCad(cad, { zona, capasMuro, origen: dib.origen, k: dib.k });
+      actualizar((o) => {
+        const p = plantaActiva(o);
+        p.plano = { src: dib.src, w: dib.w, h: dib.h, nombreArchivo: nombre, deCad: true };
+        p.escala = dib.escala; p.calibracion = { porCad: true }; p.elementos = [];
+      });
+      setSeleccion(null); setVista('plano'); setHerramienta('mover');
+      setPropuestas(muros.map((w) => ({ ...w, descartada: false })));
+      const nh = muros.reduce((s, w) => s + w.huecos.length, 0);
+      avisar(muros.length ? `Plano de AutoCAD a escala exacta. He encontrado ${muros.length} tramos de muro y ${nh} huecos (en naranja). Toca los que sobren para quitarlos y luego acepta.` : 'Plano cargado a escala exacta, pero no he encontrado dobles líneas de muro en esas capas. Puedes trazarlos a mano con «Muro».');
+    } catch (e) { avisar('No se pudo importar: ' + e.message, 'error'); }
+    finally { setOcupado(''); }
   };
   const probarEjemplo = async () => {
     setOcupado('Abriendo la obra de ejemplo…');
@@ -195,7 +231,7 @@ export default function App() {
     actualizar((o) => {
       const p = plantaActiva(o);
       for (const w of ok) {
-        const tipo = w.espesor >= 0.2 ? TIPOS_MURO[0] : TIPOS_MURO[1];
+        const tipo = w.tabique ? TIPOS_MURO[1] : w.espesor >= 0.2 ? TIPOS_MURO[0] : TIPOS_MURO[1];
         const m = nuevoMuroDe(w, tipo, p.altura);
         p.elementos.push(m);
         for (const h of w.huecos || []) {
@@ -503,6 +539,7 @@ export default function App() {
       )}
       {verPlantas && <PanelPlantas obra={obra} planta={planta} actualizar={actualizar} cambiarPlanta={cambiarPlanta} pedir={pedir} cerrar={() => setVerPlantas(false)}
         alCrear={(id) => { cambiarPlanta(id); setVista('plano'); setSeleccion(null); }} />}
+      {importCad && <ImportarCad cad={importCad.cad} nombre={importCad.nombre} planta={planta} cerrar={() => setImportCad(null)} importar={importarDeCad} />}
       {dialogo && <Dialogo d={dialogo} cerrar={(v) => { dialogo.res(v); setDialogo(null); }} />}
       {ocupado && <div className="ocupado"><div className="spinner" />{ocupado}</div>}
       {aviso && <div key={aviso.t} className={'aviso ' + aviso.tipo} onClick={() => setAviso(null)}>{aviso.texto}</div>}

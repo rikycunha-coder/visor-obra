@@ -10,7 +10,9 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: null, // lo registramos a mano en main.jsx (y solo si el navegador lo permite)
-      workbox: { maximumFileSizeToCacheInBytes: 8 * 1024 * 1024, globPatterns: ['**/*.{js,css,html,svg,png,mjs,woff2}'] },
+      workbox: { maximumFileSizeToCacheInBytes: 8 * 1024 * 1024, globPatterns: ['**/*.{js,css,html,svg,png,mjs,woff2}'],
+        // el lector de DWG (8 MB) solo se descarga la primera vez que se importa un DWG, y queda guardado
+        runtimeCaching: [{ urlPattern: /\.wasm$/, handler: 'CacheFirst', options: { cacheName: 'lector-dwg' } }] },
       manifest: {
         name: 'Visor de obra',
         short_name: 'Obra 3D',
