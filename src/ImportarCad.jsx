@@ -44,7 +44,7 @@ export default function ImportarCad({ cad, nombre, planta, cerrar, importar }) {
           {dibujos.map((z, i) => (
             <button key={i} className="dibujo-cad" onClick={() => importar({ zona: z, capasMuro: capas })}>
               <img src={miniaturas[i]} alt="" />
-              <span>Dibujo {i + 1} <small>{(z.x1 - z.x0).toFixed(0)} × {(z.y1 - z.y0).toFixed(0)} m</small></span>
+              <span>{z.nombre || `Dibujo ${i + 1}`} <small>{(z.x1 - z.x0).toFixed(0)} × {(z.y1 - z.y0).toFixed(0)} m</small></span>
             </button>
           ))}
         </div>

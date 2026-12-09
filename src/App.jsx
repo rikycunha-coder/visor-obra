@@ -231,12 +231,13 @@ export default function App() {
     actualizar((o) => {
       const p = plantaActiva(o);
       for (const w of ok) {
-        const tipo = w.tabique ? TIPOS_MURO[1] : w.espesor >= 0.2 ? TIPOS_MURO[0] : TIPOS_MURO[1];
+        const tipo = w.cortina ? TIPOS_MURO[0] : w.tabique ? TIPOS_MURO[1] : w.espesor >= 0.2 ? TIPOS_MURO[0] : TIPOS_MURO[1];
         const m = nuevoMuroDe(w, tipo, p.altura);
         p.elementos.push(m);
         for (const h of w.huecos || []) {
           const hu = nuevoHueco(m.id, h.t0, h.clase);
           hu.ancho = h.ancho;
+          if (h.cortina) { hu.alfeizar = 0; hu.alto = Math.max(0.5, p.altura - 0.05); hu.nombre = 'Muro cortina'; }
           if (hu.alto + hu.alfeizar > p.altura) hu.alto = p.altura - hu.alfeizar - 0.1;
           p.elementos.push(hu);
         }

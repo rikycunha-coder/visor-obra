@@ -56,6 +56,7 @@ export function extraer(db) {
     const det = m[0] * m[3] - m[1] * m[2];
     let b0 = a0, b1 = a1;
     if (det < 0) { [b0, b1] = [-a1, -a0]; } // simetría en el bloque: el arco cambia de sentido
+    if (![cx, cy, r, b0, b1].every(Number.isFinite) || r <= 0) return;
     arcos.push({ capa, cx, cy, r: r * sx, a0: norm(b0 + giro), a1: norm(b1 + giro) });
   };
   const linea = (capa, m, p, q) => {
@@ -70,6 +71,7 @@ export function extraer(db) {
     }
     const th = 4 * Math.atan(bulge);
     const dx = q.x - p.x, dy = q.y - p.y, c = Math.hypot(dx, dy);
+    if (c < 1e-9) return; // tramo de largo cero
     const r = c / (2 * Math.sin(Math.abs(th) / 2));
     const h = r * Math.cos(th / 2) * Math.sign(bulge);
     const cx = (p.x + q.x) / 2 - (dy / c) * h, cy = (p.y + q.y) / 2 + (dx / c) * h;
@@ -157,8 +159,8 @@ function norm(a) { a %= TAU; return a < 0 ? a + TAU : a; }
 const barrido = (a) => { const s = norm(a.a1 - a.a0); return s < 1e-9 ? TAU : s; };
 
 // ---------- Capas: qué es cada una ----------
-const RX_MURO = /mur|envan|envà|tabi|pared|wall|portant|fa[cç]ana|fachad|cerram|bloc|ladrill|totxo/i;
-const RX_NO = /hatch|sombr|ombre|schraff|cota|cote|dim|text|aux|no.?imp|no.?plot|defpoint|caratula|cajet|eix|eje|proj|discont|nord|terra|parcel|impact|armat|ratll|aïll|aill|perfil|vidre|vidri|fuster|carpint/i;
+const RX_MURO = /a[iï]llant|aislam|mur|envan|envà|tabi|pared|wall|portant|fa[cç]ana|fachad|cerram|bloc|ladrill|totxo/i;
+const RX_NO = /ombra|hatch|sombr|ombre|schraff|cota|cote|dim|text|aux|no.?imp|no.?plot|defpoint|caratula|cajet|eix|eje|proj|discont|nord|terra|parcel|impact|armat|ratll|perfil|vidre|vidri|fuster|carpint/i;
 const RX_CARP = /fuster|carpint|porta|puert|vidre|vidri|finestr|ventan|door|window|alumin|pvc/i;
 export const esCapaMuro = (c) => RX_MURO.test(nombreCapa(c)) && !RX_NO.test(nombreCapa(c));
 export const esCapaCarpinteria = (c) => RX_CARP.test(nombreCapa(c));
@@ -209,8 +211,17 @@ export function agruparDibujos(cad, capasMuro) {
     }
     grupos.push({ x0: x0 + gx0 * celda, y0: y0 + gy0 * celda, x1: x0 + (gx1 + 1) * celda, y1: y0 + (gy1 + 1) * celda });
   }
-  return grupos.filter((r) => Math.max(r.x1 - r.x0, r.y1 - r.y0) >= 3)
+  const res = grupos.filter((r) => Math.max(r.x1 - r.x0, r.y1 - r.y0) >= 3)
     .sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+  // nombre de cada dibujo: un rótulo corto (PB, P1, «PLANTA BAIXA»…) junto a él
+  const RX_PL = /^(p\s?-?\d+|pb|pc|planta.*|sot.*|soterr.*|nivell.*|nivel.*|cub.*|cob.*)$/i;
+  for (const r of res) {
+    const cand = cad.textos.filter((t) => t.txt.length <= 30 && RX_PL.test(t.txt.trim()) &&
+      t.y >= r.y0 - 1 && t.y <= r.y1 + 1 && t.x >= r.x0 - 20 && t.x <= r.x1 + 20);
+    cand.sort((a, b) => Math.abs(a.x - r.x0) - Math.abs(b.x - r.x0));
+    if (cand[0]) r.nombre = cand[0].txt.trim();
+  }
+  return res;
 }
 
 // ---------- Imagen del plano ----------
@@ -228,7 +239,8 @@ export function dibujarZona(cad, zona, { capasMuro = [], ancho = 4000, porMetro 
   const muro = new Set(capasMuro);
   for (const r of cad.rellenos) {
     if (esCapaOculta(r.capa) || !r.pts.some(([x, y]) => dentro(x, y))) continue;
-    g.fillStyle = r.solido ? '#9a9a9a' : '#d6d6d6';
+    // sombreados de muros en gris; el resto (suelos, terreno…) muy suave para que se lea el plano
+    g.fillStyle = muro.has(r.capa) || /mur|portant|hatch murs/i.test(nombreCapa(r.capa)) ? '#9a9a9a' : '#f0f0f0';
     g.beginPath(); r.pts.forEach(([x, y], i) => (i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y)))); g.closePath(); g.fill();
   }
   const trazo = (capa) => {
@@ -260,7 +272,7 @@ export function dibujarZona(cad, zona, { capasMuro = [], ancho = 4000, porMetro 
 
 // ---------- Muros a partir de las dobles líneas ----------
 // opciones: zona (metros), capasMuro, origen y k (para pasar a píxeles del plano)
-export function murosDesdeCad(cad, { zona, capasMuro, origen, k, espMin = 0.04, espMax = 0.6 }) {
+export function murosDesdeCad(cad, { zona, capasMuro, origen, k, espMin = 0.04, espMax = 0.6, espPar = 0.008, cortina = false, crudo = false }) {
   const sel = new Set(capasMuro);
   const dentro = (x, y) => !zona || (x >= zona.x0 - 0.5 && x <= zona.x1 + 0.5 && y >= zona.y0 - 0.5 && y <= zona.y1 + 0.5);
   const segs = [];
@@ -289,7 +301,7 @@ export function murosDesdeCad(cad, { zona, capasMuro, origen, k, espMin = 0.04, 
       if (da > ANG) continue;
       const mx = (o.x1 + o.x2) / 2, my = (o.y1 + o.y2) / 2;
       const d = (mx - s.x1) * nx + (my - s.y1) * ny;
-      if (Math.abs(d) < espMin || Math.abs(d) > espMax) continue;
+      if (Math.abs(d) < espPar || Math.abs(d) > espMax) continue;
       const oa = Math.min(t(o.x1, o.y1), t(o.x2, o.y2)), ob = Math.max(t(o.x1, o.y1), t(o.x2, o.y2));
       const a = Math.max(ta, oa), b = Math.min(tb, ob);
       if (b - a < 0.12) continue;
@@ -318,26 +330,32 @@ export function murosDesdeCad(cad, { zona, capasMuro, origen, k, espMin = 0.04, 
       }
     }
   }
-  // Muros con cámara (tres o más líneas): dos piezas que comparten una línea y quedan a lados
-  // opuestos de ella se juntan en un muro más grueso.
-  const usadas = new Set();
-  for (let p = 0; p < piezas.length; p++) for (let q = p + 1; q < piezas.length; q++) {
-    const A = piezas[p], B = piezas[q];
-    if (usadas.has(p) || usadas.has(q)) continue;
+  // Muros de varias hojas (hormigón + aislante + trasdosado…): las piezas paralelas que comparten
+  // una línea, una a cada lado de ella, son el mismo muro. Se juntan de cara exterior a cara exterior.
+  const padre = piezas.map((_, i) => i);
+  const raiz = (i) => (padre[i] === i ? i : (padre[i] = raiz(padre[i])));
+  const porLinea = new Map();
+  piezas.forEach((P, i) => P.lineas.forEach((l) => (porLinea.get(l) || porLinea.set(l, []).get(l)).push(i)));
+  for (const lista of porLinea.values()) for (let x = 0; x < lista.length; x++) for (let y = x + 1; y < lista.length; y++) {
+    const A = piezas[lista[x]], B = piezas[lista[y]];
     let da = Math.abs(A.ang - B.ang); da = Math.min(da, Math.PI - da);
     if (da > ANG) continue;
-    const comun = A.lineas.find((l) => B.lineas.includes(l));
-    if (comun === undefined) continue;
-    const esp = A.esp + B.esp;
-    if (esp > espMax || Math.abs(Math.abs(A.c - B.c) - (A.esp + B.esp) / 2) > 0.01) continue;
-    const a = Math.max(A.a, B.a), b = Math.min(A.b, B.b);
-    if (b - a < 0.7 * Math.min(A.b - A.a, B.b - B.a)) continue;
-    // eje del muro gordo: punto medio entre las dos caras exteriores
-    const caraA = A.c + Math.sign(A.c - B.c) * A.esp / 2, caraB = B.c + Math.sign(B.c - A.c) * B.esp / 2;
-    piezas.push({ ang: A.ang, esp, c: (caraA + caraB) / 2, a, b, lineas: [...A.lineas, ...B.lineas], tabique: false });
-    usadas.add(p); usadas.add(q);
+    if (Math.abs(Math.abs(A.c - B.c) - (A.esp + B.esp) / 2) > 0.01) continue; // no están a lados opuestos
+    const solape = Math.min(A.b, B.b) - Math.max(A.a, B.a);
+    if (solape < 0.5 * Math.min(A.b - A.a, B.b - B.a)) continue;
+    padre[raiz(lista[x])] = raiz(lista[y]);
   }
-  let muros = piezas.filter((_, i) => !usadas.has(i)).map((p) => ({ ang: p.ang, esp: p.esp, c: p.c, a: p.a, b: p.b, tabique: p.tabique, huecos: [] }));
+  const familias = new Map();
+  piezas.forEach((P, i) => (familias.get(raiz(i)) || familias.set(raiz(i), []).get(raiz(i))).push(P));
+  let muros = [];
+  for (const fam of familias.values()) {
+    const lo = Math.min(...fam.map((P) => P.c - P.esp / 2)), hi = Math.max(...fam.map((P) => P.c + P.esp / 2));
+    const largo = fam.reduce((m, P) => (P.b - P.a > m.b - m.a ? P : m), fam[0]);
+    if (fam.length > 1 && hi - lo <= espMax) {
+      muros.push({ ang: largo.ang, esp: hi - lo, c: (lo + hi) / 2, a: largo.a, b: largo.b, tabique: fam.every((P) => P.tabique), huecos: [] });
+    } else for (const P of fam) muros.push({ ang: P.ang, esp: P.esp, c: P.c, a: P.a, b: P.b, tabique: P.tabique, huecos: [] });
+  }
+  muros = muros.filter((m) => m.esp >= espMin);
 
   // Unir tramos en línea del mismo muro; los cortes con carpintería se convierten en huecos
   const carp = { lineas: cad.lineas.filter((l) => esCapaCarpinteria(l.capa)), arcos: cad.arcos.filter((a) => a.r > 0.5 && a.r < 1.4) };
@@ -362,7 +380,7 @@ export function murosDesdeCad(cad, { zona, capasMuro, origen, k, espMin = 0.04, 
     g.sort((p, q) => p.a - q.a);
     let cur = null;
     for (const m of g) {
-      if (cur && m.a <= cur.b + 0.03) { cur.b = Math.max(cur.b, m.b); continue; }
+      if (cur && m.a <= cur.b + (cortina ? 0.35 : 0.03)) { cur.b = Math.max(cur.b, m.b); continue; }
       if (cur && m.a - cur.b >= 0.45 && m.a - cur.b <= 3.2) {
         const clase = claseHueco(cur, cur.b, m.a);
         if (clase) { cur.huecos.push({ a: cur.b, b: m.a, clase }); cur.b = Math.max(cur.b, m.b); continue; }
@@ -407,7 +425,26 @@ export function murosDesdeCad(cad, { zona, capasMuro, origen, k, espMin = 0.04, 
     const P = (t) => [t * ux + m.c * nx, t * uy + m.c * ny];
     return { p: P(m.a), q: P(m.b), esp: m.esp, tabique: m.tabique, huecos: m.huecos.map((h) => ({ t0: h.a - m.a, ancho: h.b - h.a, clase: h.clase })) };
   });
-  const todos = [...rectos, ...curvos];
+  if (crudo) return rectos;
+  // Muros cortina: dobles líneas de las capas de vidrio que no están dentro de un muro
+  const cortinas = [];
+  if (!cortina) {
+    const vidre = cad.capas.filter((c) => /vidre|vidri|cortina|glass/i.test(nombreCapa(c.nombre))).map((c) => c.nombre);
+    const cand = vidre.length ? murosDesdeCad(cad, { zona, capasMuro: vidre, origen, k, espMin: 0.005, espMax: 0.12, espPar: 0.003, cortina: true, crudo: true }) : [];
+    const cerca = (x, y, w) => {
+      const vx = w.q[0] - w.p[0], vy = w.q[1] - w.p[1], L2 = vx * vx + vy * vy;
+      const t = Math.max(0, Math.min(1, ((x - w.p[0]) * vx + (y - w.p[1]) * vy) / L2));
+      return Math.hypot(x - w.p[0] - t * vx, y - w.p[1] - t * vy) < w.esp / 2 + 0.08;
+    };
+    for (const c of cand) {
+      const L = Math.hypot(c.q[0] - c.p[0], c.q[1] - c.p[1]);
+      if (L < 0.6) continue;
+      const mx = (c.p[0] + c.q[0]) / 2, my = (c.p[1] + c.q[1]) / 2;
+      if (rectos.some((w) => cerca(mx, my, w)) || cortinas.some((w) => cerca(mx, my, w))) continue;
+      cortinas.push({ p: c.p, q: c.q, esp: 0.1, cortina: true, huecos: [{ t0: 0.05, ancho: L - 0.1, clase: 'ventana', cortina: true }] });
+    }
+  }
+  const todos = [...rectos, ...curvos, ...cortinas];
   const corta = (p, u, w) => { // recta p + t·u con el segmento w: devuelve t y s (0..1 a lo largo de w)
     const vx = w.q[0] - w.p[0], vy = w.q[1] - w.p[1];
     const den = u[0] * vy - u[1] * vx;
@@ -436,6 +473,7 @@ export function murosDesdeCad(cad, { zona, capasMuro, origen, k, espMin = 0.04, 
       if (mejor !== null && mejor > 0.001) {
         m[fin] = [m[fin][0] + dir[0] * mejor, m[fin][1] + dir[1] * mejor];
         if (fin === 'p') for (const h of m.huecos || []) h.t0 += mejor;
+        if (m.cortina) m.huecos[0].ancho += mejor;
       }
     }
   }
@@ -443,8 +481,8 @@ export function murosDesdeCad(cad, { zona, capasMuro, origen, k, espMin = 0.04, 
   const px = ([x, y]) => [(x - origen.x) * k, (origen.y - y) * k];
   const r2 = (v) => Math.round(v * 100) / 100;
   return todos.map((m) => ({
-    a: px(m.p), b: px(m.q), espesor: r2(Math.max(0.05, m.esp)), tabique: m.tabique, curvo: !!m.curvo,
-    huecos: (m.huecos || []).map((h) => ({ t0: r2(h.t0), ancho: r2(h.ancho), clase: h.clase }))
+    a: px(m.p), b: px(m.q), espesor: r2(Math.max(0.05, m.esp)), tabique: m.tabique, curvo: !!m.curvo, cortina: !!m.cortina,
+    huecos: (m.huecos || []).map((h) => ({ t0: r2(h.t0), ancho: r2(h.ancho), clase: h.clase, cortina: !!h.cortina }))
   }));
 }
 
