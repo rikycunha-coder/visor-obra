@@ -81,7 +81,7 @@ const OUT = process.argv[2] || '/tmp';
   await p.waitForTimeout(500);
   console.log('AVISO tras arrastrar:', await p.locator('.aviso').textContent().catch(() => '-'));
   // Pincel RAL: elegir 7016 y tocar varias superficies
-  await p.getByRole('tab', { name: 'Colores RAL' }).click();
+  await p.getByRole('tab', { name: 'RAL', exact: true }).click();
   await p.fill('.buscador', '7016');
   await p.locator('.muestra-ral').first().click();
   for (const [fx, fy] of [[0.3, 0.3], [0.62, 0.32], [0.75, 0.45], [0.2, 0.55]]) { await p.mouse.click(lienzo.x + lienzo.width * fx, lienzo.y + lienzo.height * fy); await p.waitForTimeout(150); }

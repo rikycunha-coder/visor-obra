@@ -8,6 +8,8 @@ import { plantaActiva, partirMuro, cambiarLargo } from './modelo.js';
 import { cargarLocal, guardarLocal, exportarObra, leerArchivoObra, pedirPersistencia } from './almacen.js';
 import { cargarPlano } from './plano.js';
 import { detectarMuros } from './deteccion.js';
+import { PanelFotos, Comparador, Recortador, BarraTiempo } from './Fotos.jsx';
+import { hoy } from './modelo.js';
 window.__detectarMuros = detectarMuros; // para pruebas automáticas
 import { fmt, fm, fm2, parseNum, perimetro, areaPoligono } from './util.js';
 import { Icono } from './iconos.jsx';
@@ -34,12 +36,16 @@ export default function App() {
   const [seleccion, setSeleccion] = useState(null);
   const [capas, setCapas] = useState({ capitulos: {}, fases: {}, aislar: null, corte: null, explosion: false });
   const [pestana, setPestana] = useState('capas');
+  const [tiempo, setTiempo] = useState({ activa: false, fecha: hoy(), modo: 'obra' });
+  const [fotoComp, setFotoComp] = useState(null); // { id, anclando }
+  const [recorteFoto, setRecorteFoto] = useState(null);
   const [pincel, setPincel] = useState(null);
   const [propuestas, setPropuestas] = useState([]);
   const [guardado, setGuardado] = useState('');
   const [aviso, setAviso] = useState(null);
   const [dialogo, setDialogo] = useState(null);
   const [editorMat, setEditorMat] = useState(undefined);
+  const [plantillaMat, setPlantillaMat] = useState(null);
   const [importando, setImportando] = useState(false);
   const [menu, setMenu] = useState(false);
   const [verPlantas, setVerPlantas] = useState(false);
@@ -226,7 +232,27 @@ export default function App() {
       if (seleccion?.cara) { aplicar(seleccion, item); avisar(`Aplicado ${nombreItem(item)}. Toca más superficies para seguir aplicándolo.`); }
     }
   );
+  // ---------- Fotos ----------
+  const comparar = (id) => {
+    const f = obra.fotos?.find((x) => x.id === id);
+    if (!f) return;
+    if (f.vista) visor.current?.irAVista(f.vista);
+    setFotoComp({ id, anclando: !f.vista });
+  };
+  const anclar = (id) => {
+    const f = obra.fotos?.find((x) => x.id === id);
+    if (f?.vista) visor.current?.irAVista(f.vista);
+    setFotoComp({ id, anclando: true });
+  };
+  const fijarFoto = () => {
+    const v = visor.current?.vistaActual();
+    if (!v || !fotoComp) return;
+    actualizar((o) => { const f = o.fotos.find((x) => x.id === fotoComp.id); if (f) { f.vista = v; f.plantaId = planta.id; } });
+    setFotoComp({ id: fotoComp.id, anclando: false });
+    avisar('Foto fijada. Aparece en la maqueta como una pirámide: tócala para volver a este punto de vista y comparar.');
+  };
   const tocar3D = (surf) => {
+    if (surf?.foto) { comparar(surf.foto); return; }
     // si se toca algo de otra planta, esa pasa a ser la planta activa
     const otra = surf && obra.plantas.find((p) => p.elementos.some((e) => e.id === surf.elId));
     if (otra && otra.id !== planta.id) cambiarPlanta(otra.id);
@@ -360,7 +386,13 @@ export default function App() {
       {vista === '3d' && (
         <main className="cuerpo">
           <div className="centro-lienzo">
-            <Visor3D ref={visor} obra={obra} planta={planta} capas={capas} seleccion={seleccion} onTocar={tocar3D} />
+            <Visor3D ref={visor} obra={obra} planta={planta} capas={capas} seleccion={seleccion} onTocar={tocar3D} tiempo={tiempo} fotoActiva={fotoComp?.id} />
+            {!tiempo.activa && !fotoComp && <button className="btn boton-tiempo" onClick={() => setTiempo({ ...tiempo, activa: true })}>Línea de tiempo</button>}
+            {tiempo.activa && !fotoComp && <BarraTiempo obra={obra} tiempo={tiempo} setTiempo={setTiempo} />}
+            {fotoComp && obra.fotos?.find((f) => f.id === fotoComp.id) && (
+              <Comparador key={fotoComp.id + fotoComp.anclando} foto={obra.fotos.find((f) => f.id === fotoComp.id)} anclando={fotoComp.anclando} visor={visor}
+                fijar={fijarFoto} cerrar={() => setFotoComp(null)} usarTextura={(f) => setRecorteFoto(f.src)} />
+            )}
             {pincel && (
               <div className="pincel">
                 <span className="muestra" style={{ background: pincel.tipo === 'ral' ? RAL_MAP[pincel.ral]?.hex : obra.materiales.find((m) => m.id === pincel.id)?.color }} />
@@ -371,21 +403,22 @@ export default function App() {
           </div>
           <aside className="lateral ancho">
             <div className="pestanas" role="tablist">
-              {[['capas', 'Capas'], ['ral', 'Colores RAL'], ['materiales', 'Materiales'], ['superficie', 'Superficie']].map(([k, n]) => (
+              {[['capas', 'Capas'], ['ral', 'RAL'], ['materiales', 'Materiales'], ['fotos', 'Fotos'], ['superficie', 'Superficie']].map(([k, n]) => (
                 <button key={k} role="tab" aria-selected={pestana === k} className={pestana === k ? 'on' : ''} onClick={() => setPestana(k)}>{n}</button>
               ))}
             </div>
             {pestana === 'capas' && <PanelCapas planta={planta} obra={obra} capas={capas} setCapas={setCapas} />}
             {pestana === 'ral' && <PanelRal obra={obra} actualizar={actualizar} pincel={pincel} arrastre={arrastre} />}
             {pestana === 'materiales' && <PanelMateriales obra={obra} actualizar={actualizar} pincel={pincel} arrastre={arrastre} abrirEditor={(m) => setEditorMat(m)} abrirImportar={() => setImportando(true)} />}
+            {pestana === 'fotos' && <PanelFotos obra={obra} planta={planta} actualizar={actualizar} avisar={avisar} setOcupado={setOcupado} comparar={comparar} anclar={anclar} tiempo={tiempo} />}
             {pestana === 'superficie' && <PanelSuperficie obra={obra} planta={planta} seleccion={seleccion} setSeleccion={setSeleccion} actualizar={actualizar} irA={setPestana} />}
           </aside>
         </main>
       )}
 
       {editorMat !== undefined && (
-        <EditorMaterial inicial={editorMat} cerrar={() => setEditorMat(undefined)}
-          guardar={(m) => { actualizar((o) => { const i = o.materiales.findIndex((x) => x.id === m.id); if (i >= 0) o.materiales[i] = m; else o.materiales.push(m); }); setEditorMat(undefined); }}
+        <EditorMaterial inicial={editorMat} plantilla={plantillaMat} fotos={obra.fotos || []} cerrar={() => { setEditorMat(undefined); setPlantillaMat(null); }}
+          guardar={(m) => { actualizar((o) => { const i = o.materiales.findIndex((x) => x.id === m.id); if (i >= 0) o.materiales[i] = m; else o.materiales.push(m); }); setEditorMat(undefined); setPlantillaMat(null); }}
           borrar={async (id) => {
             const r = await pedir({ titulo: '¿Borrar este material?', texto: 'Las superficies que lo tengan aplicado se quedarán sin acabado.', ok: 'Borrar', peligro: true });
             if (!r) return;
@@ -395,6 +428,10 @@ export default function App() {
             });
             setEditorMat(undefined);
           }} />
+      )}
+      {recorteFoto && (
+        <Recortador src={recorteFoto} titulo="Trozo de foto para un material nuevo" cerrar={() => setRecorteFoto(null)}
+          usar={(src) => { setRecorteFoto(null); setPlantillaMat({ textura: src, nombre: 'Material sacado de foto', piezaAncho: 100, piezaAlto: 100, junta: 0, aparejo: 'continuo' }); setEditorMat(null); }} />
       )}
       {importando && (
         <ImportarPresupuesto cerrar={() => setImportando(false)} yaImportados={new Set(obra.materiales.map((m) => m.codigoPartida).filter(Boolean))}

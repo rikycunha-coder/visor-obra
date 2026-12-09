@@ -36,6 +36,7 @@ export function nuevaObra(nombre = 'Obra nueva') {
     creada: new Date().toISOString(),
     fases: [...FASES_DEFECTO],
     materiales: [],
+    fotos: [],
     ralFavoritos: ['9010', '9016', '7016', '1013', '7035'],
     plantas: [nuevaPlanta('Planta baja')]
   };
@@ -170,3 +171,31 @@ export function cambiarLargo(planta, muroId, largo) {
 
 // Planta en la que se está trabajando (la obra guarda cuál es)
 export const plantaActiva = (o) => o.plantas.find((p) => p.id === o.plantaActiva) || o.plantas[0];
+
+// ----- Fase 2: estados con fecha y fotos de obra -----
+export const ESTADOS = [
+  { id: 'previsto', nombre: 'Previsto', color: '#9aa0a6' },
+  { id: 'propuesto', nombre: 'Propuesto a la D.F.', color: '#ff8c00' },
+  { id: 'aprobado', nombre: 'Aprobado', color: '#1e6fd9' },
+  { id: 'pedido', nombre: 'Pedido', color: '#8e24aa' },
+  { id: 'ejecucion', nombre: 'En ejecución', color: '#f2c200' },
+  { id: 'terminado', nombre: 'Terminado', color: '#2e7d32' }
+];
+export const estadoInfo = (id) => ESTADOS.find((e) => e.id === id);
+export const hoy = () => new Date().toISOString().slice(0, 10);
+// Estado de una cara en una fecha: el último registrado hasta ese día (null si no hay)
+export function estadoEn(el, cara, fecha) {
+  const h = el?.estados?.[cara];
+  if (!h?.length) return null;
+  let r = null;
+  for (const x of h) if (!fecha || x.fecha <= fecha) { if (!r || x.fecha >= r.fecha) r = x; }
+  return r;
+}
+// Todas las fechas con algo (estados o fotos), ordenadas
+export function fechasObra(obra) {
+  const s = new Set();
+  for (const p of obra.plantas) for (const e of p.elementos) for (const k in e.estados || {}) for (const x of e.estados[k]) s.add(x.fecha);
+  for (const f of obra.fotos || []) s.add(f.fecha);
+  return [...s].filter(Boolean).sort();
+}
+export const nuevaFoto = (src, w, h, fecha) => ({ id: uid('fo'), src, w, h, fecha, nota: '', plantaId: null, vista: null });

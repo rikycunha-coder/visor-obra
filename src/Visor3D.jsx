@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, forwardRef, useImperativeHandle } from 're
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { dist } from './util.js';
-import { huecosDe, peldanos } from './modelo.js';
+import { huecosDe, peldanos, estadoEn, estadoInfo } from './modelo.js';
 import { texturaMaterial } from './texturas.js';
 import { RAL } from './ral.js';
 
@@ -20,7 +20,7 @@ export function visible(el, capas) {
   return true;
 }
 
-const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, onTocar }, ref) {
+const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, onTocar, tiempo, fotoActiva }, ref) {
   // planta = planta activa (la que se edita); se dibujan todas las plantas visibles
   const caja = useRef(null);
   const t = useRef(null); // { renderer, scene, camera, controls, modelo, plano, render }
@@ -88,8 +88,21 @@ const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, on
     const mats = new Map(obra.materiales.map((m) => [m.id, m]));
     const selId = seleccion?.elId ? `${seleccion.elId}:${seleccion.cara || ''}` : null;
 
+    const elPorId = new Map(obra.plantas.flatMap((p) => p.elementos.map((e) => [e.id, e])));
     const material = (acabado, base, surfId, doble = false) => {
       const p = { roughness: 0.85, metalness: 0, clippingPlanes: clip, side: doble ? THREE.DoubleSide : THREE.FrontSide, color: base };
+      // Línea de tiempo: la superficie se ve según su estado en la fecha elegida
+      if (tiempo?.activa && surfId) {
+        const [id, cara] = surfId.split(':');
+        const est = estadoEn(elPorId.get(id), cara, tiempo.fecha)?.estado;
+        if (tiempo.modo === 'estado') {
+          return new THREE.MeshStandardMaterial({ ...p, color: est ? estadoInfo(est).color : '#ffffff', transparent: !est, opacity: est ? 1 : 0.55 });
+        }
+        if (est !== 'terminado') {
+          const enCurso = est === 'ejecucion';
+          return new THREE.MeshStandardMaterial({ ...p, color: enCurso ? base : '#b9c3cc', transparent: true, opacity: enCurso ? 0.55 : 0.14, depthWrite: enCurso });
+        }
+      }
       if (acabado?.tipo === 'ral' && RAL_HEX[acabado.ral]) p.color = RAL_HEX[acabado.ral];
       if (acabado?.tipo === 'material' && mats.get(acabado.id)) {
         p.map = texturaMaterial(mats.get(acabado.id), render);
@@ -216,7 +229,7 @@ const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, on
             }
             return s;
           };
-          const cuerpo = new THREE.Mesh(new THREE.ExtrudeGeometry(forma(false), { depth: e.espesor, bevelEnabled: false }), material(null, BASE[e.capitulo] || BASE.tabiqueria));
+          const cuerpo = new THREE.Mesh(new THREE.ExtrudeGeometry(forma(false), { depth: e.espesor, bevelEnabled: false }), material(null, BASE[e.capitulo] || BASE.tabiqueria, tiempo?.activa ? `${e.id}:A` : undefined));
           cuerpo.position.z = -e.espesor / 2;
           cuerpo.userData.surf = { elId: e.id, cara: 'A' };
           g.add(cuerpo);
@@ -255,10 +268,27 @@ const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, on
         }
       }
     });
+    // Fotos fijadas: una pirámide (como una cámara) en el punto desde el que se hizo cada una
+    for (const f of obra.fotos || []) {
+      if (!f.vista || capas.plantas?.[f.plantaId] === false) continue;
+      if (tiempo?.activa && f.fecha > tiempo.fecha) continue;
+      const pos = new THREE.Vector3(...f.vista.pos), tgt = new THREE.Vector3(...f.vista.target);
+      const reciente = tiempo?.activa && f.fecha === tiempo.fecha;
+      const activa = fotoActiva === f.id;
+      const k = reciente || activa ? 1.6 : 1;
+      const cono = new THREE.Mesh(new THREE.ConeGeometry(0.22 * k, 0.4 * k, 4, 1, true), new THREE.MeshBasicMaterial({ color: activa ? '#ff2d55' : reciente ? '#ffc400' : '#111111', wireframe: false, side: THREE.DoubleSide, transparent: true, opacity: 0.85 }));
+      cono.position.copy(pos);
+      cono.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), tgt.clone().sub(pos).normalize());
+      cono.userData.foto = f.id;
+      const borde = new THREE.LineSegments(new THREE.EdgesGeometry(cono.geometry), new THREE.LineBasicMaterial({ color: '#ffc400' }));
+      borde.raycast = () => {};
+      cono.add(borde);
+      modelo.add(cono);
+    }
     // Encuadrar la primera vez que hay geometría
     if (!T.encuadrado && modelo.children.length) { encuadrar(); T.encuadrado = true; }
     render();
-  }, [obra.materiales, obra.plantas, planta, capas, seleccion]);
+  }, [obra.materiales, obra.plantas, obra.fotos, planta, capas, seleccion, tiempo, fotoActiva]);
 
   function encuadrar(cenital = false) {
     const T = t.current;
@@ -281,12 +311,21 @@ const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, on
     if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) return null;
     const v = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(v, T.camera);
-    const hits = ray.intersectObjects(T.modelo.children, true).filter((h) => h.point.y <= T.plano.constant + 1e-3 && h.object.userData.surf);
-    return hits[0]?.object.userData.surf || null;
+    const hits = ray.intersectObjects(T.modelo.children, true).filter((h) => (h.object.userData.foto || h.point.y <= T.plano.constant + 1e-3) && (h.object.userData.surf || h.object.userData.foto));
+    const h = hits[0]?.object.userData;
+    if (h?.foto) return { foto: h.foto };
+    return h?.surf || null;
   }
   useImperativeHandle(ref, () => ({
     superficieEn,
     encuadrar,
+    vistaActual: () => { const T = t.current; return { pos: T.camera.position.toArray(), target: T.controls.target.toArray(), fov: T.camera.fov }; },
+    irAVista: (v) => {
+      const T = t.current;
+      T.camera.position.set(...v.pos); T.controls.target.set(...v.target);
+      if (v.fov) { T.camera.fov = v.fov; T.camera.updateProjectionMatrix(); }
+      T.controls.update(); T.render();
+    },
     captura: () => { const T = t.current; T.renderer.render(T.scene, T.camera); return T.renderer.domElement.toDataURL('image/jpeg', 0.9); }
   }));
 
@@ -347,7 +386,7 @@ const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, on
         if (!p || Math.hypot(e.clientX - p[0], e.clientY - p[1]) > 8) return;
         onTocar(superficieEn(e.clientX, e.clientY));
       }}>
-      <div className="zoom-btns">
+      <div className="zoom-btns" onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
         {!paseo && <>
           <button className="btn-redondo txt" onClick={() => encuadrar(false)}>3D</button>
           <button className="btn-redondo txt" onClick={() => encuadrar(true)}>Planta</button>

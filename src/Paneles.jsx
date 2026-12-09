@@ -5,6 +5,7 @@ import { CAPITULOS, nombreCapitulo, superficies, nombreElemento, etiquetaCara, m
 import { plantaActiva } from './modelo.js';
 import { fmt, fm2, uid, comprimirImagen } from './util.js';
 import { dibujarCelda, APAREJOS } from './texturas.js';
+import { EstadosCara, Recortador } from './Fotos.jsx';
 import { TIPOS_MATERIAL, COLOR_TIPO, deducir, leerPresupuesto } from './presupuesto.js';
 
 export const RAL_MAP = Object.fromEntries(RAL.map(([c, n, h]) => [c, { codigo: c, nombre: n, hex: h }]));
@@ -253,9 +254,11 @@ export function PanelSuperficie({ obra, planta, seleccion, setSeleccion, actuali
               <button className="btn" onClick={() => irA('ral')}>Elegir RAL</button>
               <button className="btn" onClick={() => irA('materiales')}>Elegir material</button>
             </div>
+            {seleccion.cara && <EstadosCara el={el} caras={[cara]} actualizar={actualizar} />}
           </div>
         );
       })}
+      {el && !seleccion.cara && <EstadosCara el={el} caras={Object.keys(el.caras)} actualizar={actualizar} />}
       {el && seleccion.cara && el.caras[seleccion.cara === 'A' ? 'B' : 'A'] !== undefined && (
         <button className="btn ancho" onClick={() => setSeleccion({ elId: el.id, cara: seleccion.cara === 'A' ? 'B' : 'A' })}>Ver la otra cara del muro</button>
       )}
@@ -286,12 +289,14 @@ export function Acabado({ a, obra }) {
 }
 
 // ---------- Editor de material ----------
-export function EditorMaterial({ inicial, cerrar, guardar, borrar }) {
+export function EditorMaterial({ inicial, cerrar, guardar, borrar, fotos = [], plantilla = null }) {
   const [m, setM] = useState(() => inicial || {
     id: uid('mat'), nombre: '', tipo: 'Baldosa cerámica', fabricante: '', referencia: '', piezaAncho: 60, piezaAlto: 60, junta: 2,
-    aparejo: 'recto', acabado: 'Mate', color: '#d9d3c7', colorJunta: '#9a9a96', textura: null, unidad: 'm²', partida: ''
+    aparejo: 'recto', acabado: 'Mate', color: '#d9d3c7', colorJunta: '#9a9a96', textura: null, unidad: 'm²', partida: '', ...plantilla
   });
   const [cargando, setCargando] = useState(false);
+  const [recortar, setRecortar] = useState(null); // foto de la que sacar la textura
+  const [elegirFoto, setElegirFoto] = useState(false);
   const set = (k) => (e) => setM({ ...m, [k]: e.target.type === 'number' ? parseFloat(e.target.value) || 0 : e.target.value });
   const foto = async (e) => {
     const f = e.target.files?.[0];
@@ -300,6 +305,8 @@ export function EditorMaterial({ inicial, cerrar, guardar, borrar }) {
     try { const r = await comprimirImagen(f, 1024, 0.8); setM({ ...m, textura: r.src }); } finally { setCargando(false); }
   };
   return (
+    <>
+    {recortar && <Recortador src={recortar} titulo="Trozo de foto para la textura" cerrar={() => setRecortar(null)} usar={(src) => { setM((x) => ({ ...x, textura: src })); setRecortar(null); }} />}
     <div className="modal-fondo">
       <div className="modal grande">
         <h2>{inicial ? 'Editar material' : 'Nuevo material'}</h2>
@@ -336,6 +343,9 @@ export function EditorMaterial({ inicial, cerrar, guardar, borrar }) {
               {cargando ? 'Reduciendo foto…' : m.textura ? 'Cambiar foto de la textura' : 'Foto del material o la muestra'}
               <input type="file" accept="image/*" onChange={foto} hidden />
             </label>
+            {m.textura && <button className="btn ancho" onClick={() => setRecortar(m.textura)}>Recortar un trozo de esta foto</button>}
+            {fotos.length > 0 && <button className="btn ancho" onClick={() => setElegirFoto(!elegirFoto)}>Sacarla de una foto de obra</button>}
+            {elegirFoto && <div className="mini-fotos">{fotos.map((f) => <img key={f.id} src={f.src} alt={f.nota} onClick={() => { setElegirFoto(false); setRecortar(f.src); }} />)}</div>}
             {m.textura && <button className="btn ancho" onClick={() => setM({ ...m, textura: null })}>Quitar foto (usar color base)</button>}
             <p className="ayuda">La foto se reduce en la propia tablet (unos 150 KB) y se recorta pieza a pieza según el formato.</p>
           </div>
@@ -348,6 +358,7 @@ export function EditorMaterial({ inicial, cerrar, guardar, borrar }) {
         </div>
       </div>
     </div>
+    </>
   );
 }
 

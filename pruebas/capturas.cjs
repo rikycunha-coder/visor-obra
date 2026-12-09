@@ -30,7 +30,7 @@ const OUT = process.argv[2];
     await p.getByRole('button', { name: 'Cortar a 1,20 m' }).click();
     await p.getByRole('button', { name: 'Planta', exact: true }).click(); await p.waitForTimeout(300);
     const l = await p.locator('.centro-lienzo').boundingBox();
-    await p.getByRole('tab', { name: 'Colores RAL' }).click(); await p.waitForTimeout(300);
+    await p.getByRole('tab', { name: 'RAL', exact: true }).click(); await p.waitForTimeout(300);
     await p.mouse.click(l.x + l.width * 0.35, l.y + l.height * 0.4); await p.waitForTimeout(300);
     await p.getByRole('tab', { name: 'Superficie' }).click(); await p.waitForTimeout(800);
   });
