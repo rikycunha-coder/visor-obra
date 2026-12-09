@@ -385,7 +385,7 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
     if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     const g = cv.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.fillStyle = '#e9e6df'; g.fillRect(0, 0, W, H);
+    g.fillStyle = getComputedStyle(c).getPropertyValue('--lienzo').trim() || '#e9e6df'; g.fillRect(0, 0, W, H);
     const v = vista.current;
     v.w = W; v.h = H; // tamaño visible (la detección busca solo en lo que se ve)
     g.save();

@@ -1,0 +1,82 @@
+/* Estilos de la app. Cada uno solo redefine variables y algún detalle propio.
+   Todos mantienen botones grandes y contraste suficiente para usar al sol y con guantes. */
+
+/* 1. Hormigón: gris de hormigón visto, naranja de seguridad y titulares anchos */
+[data-tema="hormigon"] {
+  --fondo: #dcdfe2; --superficie: #f6f7f8; --superficie-2: #e8ebee; --linea: #c3c9cf; --linea-fuerte: #23282d; --grosor: 1px;
+  --barra: #23282d; --barra-texto: #f6f7f8; --barra-suave: #a9b2bb; --barra-boton: #2f363d; --barra-boton-borde: #3d454d;
+  --acento: #ff5b14; --acento-texto: #16191c; --acento-suave: #ffe9de; --lienzo: #cfd4d8; --lienzo-3d: #d9dde1;
+  --tinta: #1d2226; --gris: #59636d; --borde: #9aa3ac; --blanco: #fff;
+  --radio: 4px; --radio-g: 6px; --sombra: 0 1px 0 rgba(0,0,0,.08);
+  --fuente: "Archivo Variable", system-ui, sans-serif; --fuente-titulo: "Archivo Variable", system-ui, sans-serif; --ancho-titulo: 125%;
+}
+[data-tema="hormigon"] .herr { font-stretch: 112%; letter-spacing: .01em; }
+[data-tema="hormigon"] .herr.on { box-shadow: inset 0 -5px 0 #23282d; }
+[data-tema="hormigon"] .btn { font-stretch: 108%; }
+[data-tema="hormigon"] .pestanas button { font-stretch: 112%; }
+
+/* 2. Cianotipo: el azul de los planos de siempre; oscuro, ideal para presentar en pantalla */
+[data-tema="cianotipo"] {
+  color-scheme: dark;
+  --fondo: #0d2137; --superficie: #12304f; --superficie-2: #0f2843; --linea: #2c5480; --linea-fuerte: #4f86bd; --grosor: 1px;
+  --barra: #091829; --barra-texto: #eaf4ff; --barra-suave: #8fb0d3; --barra-boton: #12304f; --barra-boton-borde: #2c5480;
+  --acento: #8fe3ff; --acento-texto: #052036; --acento-suave: #173f63; --lienzo: #0b1d31; --lienzo-3d: #10294a;
+  --tinta: #eaf4ff; --gris: #9fbad8; --borde: #4f86bd; --blanco: #163a5e;
+  --radio: 6px; --radio-g: 10px; --sombra: none;
+  --fuente: "Barlow Semi Condensed", system-ui, sans-serif; --fuente-titulo: "Barlow Semi Condensed", system-ui, sans-serif;
+}
+[data-tema="cianotipo"] .lienzo, [data-tema="cianotipo"] .inicio {
+  background-color: #0b1d31;
+  background-image: linear-gradient(rgba(143,227,255,.07) 1px, transparent 1px), linear-gradient(90deg, rgba(143,227,255,.07) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+[data-tema="cianotipo"] .btn.on { background: var(--acento); color: var(--acento-texto); }
+[data-tema="cianotipo"] .btn.peligro { background: transparent; color: #ff9b8f; border-color: #ff9b8f; }
+[data-tema="cianotipo"] .btn-redondo { background: #12304f; color: #eaf4ff; border-color: #8fe3ff; box-shadow: none; }
+[data-tema="cianotipo"] .interruptor { color: #8fb0d3; }
+[data-tema="cianotipo"] .fila-capa.activa .interruptor { background: #163a5e; }
+[data-tema="cianotipo"] .aviso { background: #eaf4ff; color: #052036; }
+[data-tema="cianotipo"] h3 { color: #8fe3ff; }
+[data-tema="cianotipo"] .barra-visita { color: var(--acento-texto); }
+
+/* 3. Estudio: blanco limpio de estudio de arquitectura, verde profundo y formas suaves */
+[data-tema="estudio"] {
+  --fondo: #f4f5f3; --superficie: #ffffff; --superficie-2: #f1f3f1; --linea: #e1e5e2; --linea-fuerte: #dde2de; --grosor: 1px;
+  --barra: #ffffff; --barra-texto: #1b1e1d; --barra-suave: #6a716e; --barra-boton: #f1f3f1; --barra-boton-borde: #e1e5e2;
+  --acento: #1e6b57; --acento-texto: #ffffff; --acento-suave: #e3f1ec; --lienzo: #eef0ee; --lienzo-3d: #f1f3f1;
+  --tinta: #1b1e1d; --gris: #616865; --borde: #cdd3cf; --blanco: #fff;
+  --radio: 14px; --radio-g: 22px; --sombra: 0 1px 2px rgba(20,35,28,.06), 0 8px 24px rgba(20,35,28,.06);
+  --fuente: "Manrope Variable", system-ui, sans-serif; --fuente-titulo: "Manrope Variable", system-ui, sans-serif;
+}
+[data-tema="estudio"] body { font-weight: 600; }
+[data-tema="estudio"] .barra { border-bottom: 1px solid #e1e5e2; }
+[data-tema="estudio"] .segmentado { border: 0; background: #f1f3f1; padding: 4px; border-radius: 999px; gap: 4px; }
+[data-tema="estudio"] .segmentado button { border-radius: 999px; }
+[data-tema="estudio"] .segmentado button.on { box-shadow: 0 2px 8px rgba(30,107,87,.3); }
+[data-tema="estudio"] .herramientas { padding: 10px; gap: 8px; }
+[data-tema="estudio"] .herr:not(.on) { border-color: transparent; background: transparent; }
+[data-tema="estudio"] .herr.on { border-radius: 14px; }
+[data-tema="estudio"] .herr:not(.on):hover { background: #f1f3f1; }
+[data-tema="estudio"] .btn.on { background: var(--acento); color: #fff; }
+[data-tema="estudio"] .btn-redondo { border: 1px solid #dde2de; box-shadow: var(--sombra); }
+[data-tema="estudio"] .barra-ayuda, [data-tema="estudio"] .pincel { background: #1b1e1d; color: #fff; }
+[data-tema="estudio"] .btn-visita { border-radius: 999px; background: var(--acento); border-color: var(--acento); color: #fff; }
+[data-tema="estudio"] .barra-visita { background: #e3f1ec; border-bottom: 1px solid #c6dfd6; }
+[data-tema="estudio"] .pestanas button.on { border-radius: 12px; margin: 4px; min-height: 48px; }
+
+/* 4. Pizarra y latón: gris pizarra con detalles en latón, sobrio y cálido */
+[data-tema="pizarra"] {
+  --fondo: #d6dcdb; --superficie: #f3f5f4; --superficie-2: #e4e9e8; --linea: #b5bfbd; --linea-fuerte: #26302f; --grosor: 2px;
+  --barra: #26302f; --barra-texto: #f3f5f4; --barra-suave: #a8b5b3; --barra-boton: #313d3c; --barra-boton-borde: #44514f;
+  --acento: #c99a3b; --acento-texto: #1a1a17; --acento-suave: #f4ead3; --lienzo: #cdd4d3; --lienzo-3d: #d4dad9;
+  --tinta: #1f2726; --gris: #56625f; --borde: #26302f; --blanco: #fff;
+  --radio: 6px; --radio-g: 10px; --sombra: inset 0 -3px 0 #c99a3b;
+  --fuente: "Schibsted Grotesk Variable", system-ui, sans-serif; --fuente-titulo: "Schibsted Grotesk Variable", system-ui, sans-serif;
+}
+[data-tema="pizarra"] .herr.on, [data-tema="pizarra"] .pestanas button.on { box-shadow: inset 0 -4px 0 #26302f; }
+[data-tema="pizarra"] .btn.on { background: #26302f; color: #e6c27a; }
+[data-tema="pizarra"] .barra-ayuda { border-top: 3px solid #c99a3b; }
+
+/* Ajustes de contraste y anchura */
+[data-tema="cianotipo"] .barra-visita .btn { background: #052036; color: #8fe3ff; border-color: #052036; }
+[data-tema="hormigon"] .pestanas button, [data-tema="estudio"] .pestanas button { font-size: 12px; font-stretch: 100%; letter-spacing: -0.01em; padding-left: 2px; padding-right: 2px; }

@@ -30,6 +30,14 @@ const HERRAMIENTAS = [
   { id: 'barandilla', nombre: 'Barandilla' }
 ];
 
+const TEMAS = [
+  ['obra', 'Obra (actual)', '#f6f4ef', '#ffd400'],
+  ['hormigon', 'Hormigón', '#dcdfe2', '#ff5b14'],
+  ['cianotipo', 'Cianotipo', '#0d2137', '#8fe3ff'],
+  ['estudio', 'Estudio', '#ffffff', '#1e6b57'],
+  ['pizarra', 'Pizarra y latón', '#26302f', '#c99a3b']
+];
+
 export default function App() {
   const [obra, setObraEstado] = useState(null);
   const historial = useRef({ atras: [], adelante: [] });
@@ -54,6 +62,8 @@ export default function App() {
   const [menu, setMenu] = useState(false);
   const [verPlantas, setVerPlantas] = useState(false);
   const [ocupado, setOcupado] = useState('');
+  const [tema, setTemaEstado] = useState(() => document.documentElement.dataset.tema || 'obra');
+  function setTema(t) { setTemaEstado(t); document.documentElement.dataset.tema = t; try { localStorage.setItem('visor-tema', t); } catch {} }
   const cadenaRef = useRef(null);
   const [cadena, setCadena] = useState(null);
   const visor = useRef(null);
@@ -345,6 +355,14 @@ export default function App() {
             {(obra.visitas || []).slice(-4).reverse().map((v) => (
               <button key={v.id} className="btn ancho" onClick={() => { setMenu(false); salida(() => actaPDF(obra, v), 'Acta descargada.'); }}>Acta de la visita del {new Date(v.fecha + 'T12:00:00').toLocaleDateString('es-ES')} ({v.decisiones.length} decisiones)</button>
             ))}
+            <h3>Estilo de la app</h3>
+            <div className="temas">
+              {TEMAS.map(([id, nombre, c1, c2]) => (
+                <button key={id} className={'tema-op' + (tema === id ? ' on' : '')} onClick={() => setTema(id)} aria-pressed={tema === id}>
+                  <span className="tema-muestra" style={{ background: c1 }}><i style={{ background: c2 }} /></span>{nombre}
+                </button>
+              ))}
+            </div>
             <h3>Archivo de la obra</h3>
             <button className="btn ancho primario" onClick={async () => { setMenu(false); try { await exportarObra(obra); avisar('Obra exportada en un archivo .obra.json'); } catch { avisar('No se pudo descargar el archivo.', 'error'); } }}>Exportar obra completa</button>
             <button className="btn ancho" onClick={() => { setMenu(false); entradaObra.current.click(); }}>Importar obra desde archivo</button>
@@ -431,7 +449,7 @@ export default function App() {
       {vista === '3d' && (
         <main className="cuerpo">
           <div className="centro-lienzo">
-            <Visor3D ref={visor} obra={obra} planta={planta} capas={capas} seleccion={seleccion} onTocar={tocar3D} tiempo={tiempo} fotoActiva={fotoComp?.id} />
+            <Visor3D ref={visor} obra={obra} planta={planta} capas={capas} seleccion={seleccion} onTocar={tocar3D} tiempo={tiempo} fotoActiva={fotoComp?.id} tema={tema} />
             {visita && !fotoComp && <FichaVisita key={seleccion ? seleccion.elId + seleccion.cara : 'nada'} obra={obra} visita={visita} seleccion={seleccion} actualizar={actualizar} cerrar={() => setSeleccion(null)} avisar={avisar} />}
             {!tiempo.activa && !fotoComp && !visita && <button className="btn boton-tiempo" onClick={() => setTiempo({ ...tiempo, activa: true })}>Línea de tiempo</button>}
             {tiempo.activa && !fotoComp && <BarraTiempo obra={obra} tiempo={tiempo} setTiempo={setTiempo} />}

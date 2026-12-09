@@ -20,7 +20,7 @@ export function visible(el, capas) {
   return true;
 }
 
-const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, onTocar, tiempo, fotoActiva }, ref) {
+const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, onTocar, tiempo, fotoActiva, tema }, ref) {
   // planta = planta activa (la que se edita); se dibujan todas las plantas visibles
   const caja = useRef(null);
   const t = useRef(null); // { renderer, scene, camera, controls, modelo, plano, render }
@@ -79,6 +79,8 @@ const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, on
     const T = t.current;
     const { modelo, render } = T;
     for (const ch of [...modelo.children]) { modelo.remove(ch); ch.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); }); }
+    // el fondo sigue al estilo elegido para la app
+    T.scene.background = new THREE.Color(getComputedStyle(caja.current).getPropertyValue('--lienzo-3d').trim() || '#e9e6df');
     if (!planta.escala) { render(); return; }
     const corte = capas.corte;
     T.plano.constant = corte == null ? 1000 : planta.cota + corte;
@@ -288,7 +290,7 @@ const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, on
     // Encuadrar la primera vez que hay geometría
     if (!T.encuadrado && modelo.children.length) { encuadrar(); T.encuadrado = true; }
     render();
-  }, [obra.materiales, obra.plantas, obra.fotos, planta, capas, seleccion, tiempo, fotoActiva]);
+  }, [obra.materiales, obra.plantas, obra.fotos, planta, capas, seleccion, tiempo, fotoActiva, tema]);
 
   function encuadrar(cenital = false) {
     const T = t.current;
