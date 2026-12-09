@@ -1,0 +1,436 @@
+// Editor 2D: el plano de la planta con lo trazado encima.
+// Un dedo: coloca puntos (con lupa para ver bajo el dedo). Dos dedos: mover y hacer zoom.
+// Con ratón: clic coloca puntos, arrastrar mueve, rueda hace zoom.
+import { useEffect, useRef, useState, useCallback } from 'react';
+import { dist, proyectar, puntoEnPoligono, areaPoligono, fmt } from './util.js';
+import { partirMuro, nuevoMuro, nuevoHueco, nuevaZona, nuevoForjado, TIPOS_MURO, TIPOS_ZONA, huecosDe } from './modelo.js';
+
+const COL = {
+  cerramientos: '#1d1d1b', tabiqueria: '#55524c', estructura: '#8b1a1a',
+  ventana: '#0b62c4', puerta: '#8a5422', pavimento: 'rgba(255,196,0,0.28)', falso_techo: 'rgba(0,140,190,0.16)',
+  forjado: 'rgba(110,110,110,0.16)', sel: '#ffc400', prop: '#ff6a00'
+};
+const SNAP_PX = 24;
+
+export default function EditorPlano({ planta, herramienta, opciones, actualizar, seleccion, setSeleccion, propuestas, setPropuestas, pedir, avisar, cadenaRef, onCadena }) {
+  const lienzo = useRef(null), caja = useRef(null);
+  const img = useRef(null);
+  const vista = useRef({ s: 1, x: 0, y: 0 });
+  const st = useRef({ punteros: new Map(), pinza: null, cursor: null, lupa: null, arrastre: null, calib: [] });
+  const [, forzar] = useState(0);
+  const repintar = useRef(() => {});
+  const esc = planta.escala;
+
+  // Cadena de puntos en curso (muro, zona, forjado), compartida con la barra de ayuda
+  const cadena = cadenaRef.current;
+  const setCadena = useCallback((c) => { cadenaRef.current = c; onCadena(c); repintar.current(); }, [cadenaRef, onCadena]);
+
+  // Cargar imagen del plano y encuadrarla
+  useEffect(() => {
+    if (!planta.plano) return;
+    const i = new Image();
+    i.onload = () => { img.current = i; encuadrar(); };
+    i.src = planta.plano.src;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [planta.plano?.src]);
+
+  const encuadrar = () => {
+    const c = caja.current, i = img.current;
+    if (!c || !i) return;
+    const W = c.clientWidth, H = c.clientHeight;
+    const s = Math.min(W / i.naturalWidth, H / i.naturalHeight) * 0.95;
+    vista.current = { s, x: (W - i.naturalWidth * s) / 2, y: (H - i.naturalHeight * s) / 2 };
+    repintar.current();
+  };
+
+  window.__vistaPlano = vista;
+  const aPlano = (sx, sy) => { const v = vista.current; return [(sx - v.x) / v.s, (sy - v.y) / v.s]; };
+  const aPantalla = (p) => { const v = vista.current; return [p[0] * v.s + v.x, p[1] * v.s + v.y]; };
+
+  // ---------- Imán: a extremos, vértices y ortogonal ----------
+  const imanar = (p, previo, contraMuro = false) => {
+    const v = vista.current, tol = SNAP_PX / v.s;
+    let mejor = null;
+    const prueba = (q) => { const d = dist(p, q); if (d < tol && (!mejor || d < mejor.d)) mejor = { d, q }; };
+    for (const e of planta.elementos) {
+      if (e.tipo === 'muro') { prueba(e.a); prueba(e.b); }
+      if (e.tipo === 'zona' || e.tipo === 'forjado') e.puntos.forEach(prueba);
+    }
+    (cadenaRef.current?.puntos || []).forEach(prueba);
+    if (mejor) return { p: [...mejor.q], tipo: 'punto' };
+    if (previo && opciones.orto) {
+      const dx = p[0] - previo[0], dy = p[1] - previo[1];
+      const ang = Math.abs(Math.atan2(dy, dx) * 180 / Math.PI) % 90;
+      if (ang < 7 || ang > 83) {
+        const q = Math.abs(dx) > Math.abs(dy) ? [p[0], previo[1]] : [previo[0], p[1]];
+        return { p: q, tipo: 'orto' };
+      }
+    }
+    if (contraMuro) {
+      // imán al eje del muro más cercano (para empezar un tabique desde otro muro)
+      let m = null;
+      for (const e of planta.elementos) if (e.tipo === 'muro') {
+        const r = proyectar(p, e.a, e.b);
+        if (r.d < tol && (!m || r.d < m.d)) m = { ...r, muroId: e.id };
+      }
+      if (m) return { p: m.q, tipo: 'linea', muroId: m.muroId };
+    }
+    return { p, tipo: null };
+  };
+
+  // ---------- Elegir elemento bajo un punto ----------
+  const elementoEn = (p) => {
+    const tol = 18 / vista.current.s;
+    let mejor = null;
+    for (const e of planta.elementos) {
+      if (e.tipo === 'hueco') {
+        const m = planta.elementos.find((x) => x.id === e.muroId);
+        if (!m) continue;
+        const L = dist(m.a, m.b), u = [(m.b[0] - m.a[0]) / L, (m.b[1] - m.a[1]) / L];
+        const t0 = e.t0 / esc, t1 = (e.t0 + e.ancho) / esc;
+        const r = proyectar(p, [m.a[0] + u[0] * t0, m.a[1] + u[1] * t0], [m.a[0] + u[0] * t1, m.a[1] + u[1] * t1]);
+        if (r.d < tol + m.espesor / esc / 2) return e; // los huecos tienen prioridad
+      }
+    }
+    for (const e of planta.elementos) {
+      if (e.tipo === 'muro') {
+        const r = proyectar(p, e.a, e.b);
+        const d = r.d - e.espesor / esc / 2;
+        if (d < tol && (!mejor || d < mejor.d)) mejor = { d, e };
+      }
+    }
+    if (mejor) return mejor.e;
+    const areas = planta.elementos.filter((e) => (e.tipo === 'zona' || e.tipo === 'forjado') && puntoEnPoligono(p, e.puntos))
+      .sort((a, b) => (a.tipo === 'zona' ? 0 : 1) - (b.tipo === 'zona' ? 0 : 1) || areaPoligono(a.puntos) - areaPoligono(b.puntos));
+    return areas[0] || null;
+  };
+
+  // ---------- Acciones de cada herramienta al colocar un punto ----------
+  const colocar = async (pBruto) => {
+    const h = herramienta;
+    if (h === 'mover') {
+      const e = elementoEn(pBruto);
+      setSeleccion(e ? { elId: e.id } : null);
+      if (propuestas.length) tocarPropuesta(pBruto);
+      return;
+    }
+    if (h === 'calibrar') {
+      const prev = st.current.calib[0];
+      const { p } = imanar(pBruto, prev);
+      st.current.calib = [...st.current.calib, p];
+      repintar.current();
+      if (st.current.calib.length === 2) {
+        const [a, b] = st.current.calib;
+        const r = await pedir({
+          titulo: 'Distancia real entre los dos puntos',
+          texto: 'Escribe la medida real de la línea que has marcado (por ejemplo, una cota del plano).',
+          campos: [{ id: 'd', etiqueta: 'Distancia en metros', tipo: 'numero', valor: '' }],
+          ok: 'Calibrar'
+        });
+        st.current.calib = [];
+        repintar.current();
+        if (r && r.d > 0) {
+          const px = dist(a, b);
+          actualizar((o) => { const pl = o.plantas[0]; pl.escala = r.d / px; pl.calibracion = { a, b, distancia: r.d }; });
+          avisar(`Escala calibrada: ${fmt(r.d, 2)} m = ${Math.round(px)} píxeles del plano. Ya puedes trazar.`);
+        }
+      }
+      return;
+    }
+    if (!esc) { avisar('Primero calibra la escala con la herramienta «Calibrar».'); return; }
+    if (h === 'muro') {
+      const c = cadenaRef.current;
+      const prev = c?.puntos.at(-1);
+      const im = imanar(pBruto, prev, true);
+      const p = im.p;
+      // si el punto cae sobre el eje de otro muro (encuentro en T), ese muro se parte en dos
+      const partir = (o) => { if (im.tipo === 'linea' && im.muroId) partirMuro(o.plantas[0], im.muroId, p); };
+      if (!c) { if (im.tipo === 'linea') actualizar(partir); setCadena({ tipo: 'muro', puntos: [p] }); return; }
+      if (dist(p, prev) * esc < 0.05) return;
+      const tipo = TIPOS_MURO.find((t) => t.id === opciones.tipoMuro);
+      const m = nuevoMuro(prev, p, tipo, opciones.altura);
+      actualizar((o) => { partir(o); o.plantas[0].elementos.push(m); });
+      const cerrado = c.puntos.length > 1 && dist(p, c.puntos[0]) < 1e-6;
+      setCadena(cerrado ? null : { tipo: 'muro', puntos: [...c.puntos, p] });
+      if (cerrado) avisar('Muro cerrado.');
+      return;
+    }
+    if (h === 'zona' || h === 'forjado') {
+      const c = cadenaRef.current;
+      const prev = c?.puntos.at(-1);
+      const { p } = imanar(pBruto, prev);
+      if (c && c.puntos.length >= 3 && dist(p, c.puntos[0]) < 1e-6) { cerrarPoligono(); return; }
+      if (c && dist(p, prev) * esc < 0.05) return;
+      setCadena({ tipo: h, puntos: [...(c?.puntos || []), p] });
+      return;
+    }
+    if (h === 'hueco') {
+      let mejor = null;
+      for (const e of planta.elementos) if (e.tipo === 'muro') {
+        const r = proyectar(pBruto, e.a, e.b);
+        if (r.d < 30 / vista.current.s + e.espesor / esc / 2 && (!mejor || r.d < mejor.r.d)) mejor = { e, r };
+      }
+      if (!mejor) { avisar('Toca encima de un muro para poner el hueco.'); return; }
+      const L = dist(mejor.e.a, mejor.e.b) * esc;
+      const h0 = nuevoHueco(mejor.e.id, 0, opciones.tipoHueco);
+      if (h0.ancho > L) h0.ancho = Math.max(0.3, L - 0.1);
+      h0.t0 = Math.max(0, Math.min(L - h0.ancho, mejor.r.t * L - h0.ancho / 2));
+      h0.t0 = Math.round(h0.t0 * 100) / 100;
+      actualizar((o) => { o.plantas[0].elementos.push(h0); });
+      setSeleccion({ elId: h0.id });
+      avisar(`${opciones.tipoHueco === 'puerta' ? 'Puerta' : 'Ventana'} colocada. Ajusta sus medidas en el panel de la derecha.`);
+    }
+  };
+
+  const cerrarPoligono = () => {
+    const c = cadenaRef.current;
+    if (!c || c.puntos.length < 3) return;
+    actualizar((o) => {
+      const pl = o.plantas[0];
+      const n = pl.elementos.filter((e) => e.tipo === c.tipo).length + 1;
+      const el = c.tipo === 'zona' ? nuevaZona(c.puntos, TIPOS_ZONA.find((t) => t.id === opciones.tipoZona), n) : nuevoForjado(c.puntos, n);
+      if (c.tipo === 'zona' && el.tipoZona === 'falso_techo') el.cota = Math.min(opciones.altura - 0.1, 2.6);
+      pl.elementos.push(el);
+    });
+    setCadena(null);
+  };
+  // la barra de ayuda puede cerrar/terminar
+  useEffect(() => { cadenaRef.cerrar = cerrarPoligono; });
+
+  const tocarPropuesta = (p) => {
+    const tol = 20 / vista.current.s;
+    const i = propuestas.findIndex((w) => proyectar(p, w.a, w.b).d < tol + w.espesor / esc / 2);
+    if (i >= 0) setPropuestas(propuestas.map((w, k) => (k === i ? { ...w, descartada: !w.descartada } : w)));
+  };
+
+  // ---------- Dibujo ----------
+  const pintar = () => {
+    const cv = lienzo.current, c = caja.current;
+    if (!cv || !c) return;
+    const dpr = window.devicePixelRatio || 1;
+    const W = c.clientWidth, H = c.clientHeight;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    const g = cv.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = '#e9e6df'; g.fillRect(0, 0, W, H);
+    const v = vista.current;
+    g.save();
+    g.translate(v.x, v.y); g.scale(v.s, v.s);
+    if (img.current) { g.imageSmoothingQuality = 'high'; g.drawImage(img.current, 0, 0); }
+    const px = 1 / v.s; // 1 píxel de pantalla en unidades de plano
+    const sel = seleccion?.elId;
+
+    // Forjados y zonas
+    for (const e of planta.elementos) if (e.tipo === 'forjado' || e.tipo === 'zona') {
+      g.beginPath(); e.puntos.forEach((p, i) => (i ? g.lineTo(...p) : g.moveTo(...p))); g.closePath();
+      g.fillStyle = e.tipo === 'forjado' ? COL.forjado : COL[e.tipoZona] || COL.pavimento;
+      g.fill();
+      g.lineWidth = (e.id === sel ? 4 : 2) * px;
+      g.setLineDash(e.tipoZona === 'falso_techo' ? [8 * px, 6 * px] : []);
+      g.strokeStyle = e.id === sel ? COL.sel : e.tipo === 'forjado' ? '#666' : '#b38600';
+      g.stroke(); g.setLineDash([]);
+    }
+    // Muros
+    if (esc) for (const e of planta.elementos) if (e.tipo === 'muro') {
+      const w = e.espesor / esc;
+      if (e.id === sel) { g.strokeStyle = COL.sel; g.lineWidth = w + 10 * px; g.lineCap = 'square'; g.beginPath(); g.moveTo(...e.a); g.lineTo(...e.b); g.stroke(); }
+      g.strokeStyle = COL[e.capitulo] || '#222'; g.globalAlpha = 0.78; g.lineWidth = w; g.lineCap = 'butt';
+      g.beginPath(); g.moveTo(...e.a); g.lineTo(...e.b); g.stroke(); g.globalAlpha = 1;
+      // huecos
+      const L = dist(e.a, e.b), u = [(e.b[0] - e.a[0]) / L, (e.b[1] - e.a[1]) / L];
+      for (const h of huecosDe(planta, e.id)) {
+        const p0 = [e.a[0] + u[0] * h.t0 / esc, e.a[1] + u[1] * h.t0 / esc], p1 = [e.a[0] + u[0] * (h.t0 + h.ancho) / esc, e.a[1] + u[1] * (h.t0 + h.ancho) / esc];
+        g.strokeStyle = '#fff'; g.lineWidth = w + 2 * px; g.beginPath(); g.moveTo(...p0); g.lineTo(...p1); g.stroke();
+        g.strokeStyle = h.id === sel ? COL.sel : COL[h.clase]; g.lineWidth = Math.max(w * 0.45, 4 * px);
+        g.beginPath(); g.moveTo(...p0); g.lineTo(...p1); g.stroke();
+      }
+      // cara A / B del muro seleccionado
+      if (e.id === sel) {
+        const n = [-u[1], u[0]], mid = [(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2], off = w / 2 + 16 * px;
+        etiqueta(g, 'A', mid[0] + n[0] * off, mid[1] + n[1] * off, px, '#111', '#ffc400');
+        etiqueta(g, 'B', mid[0] - n[0] * off, mid[1] - n[1] * off, px, '#fff', '#111');
+      }
+    }
+    // Propuestas de detección automática
+    if (esc) for (const w of propuestas) {
+      g.strokeStyle = w.descartada ? 'rgba(120,120,120,0.5)' : COL.prop; g.lineWidth = Math.max(w.espesor / esc, 3 * px);
+      g.globalAlpha = w.descartada ? 0.4 : 0.55; g.setLineDash([10 * px, 6 * px]);
+      g.beginPath(); g.moveTo(...w.a); g.lineTo(...w.b); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+      const L = dist(w.a, w.b), u = [(w.b[0] - w.a[0]) / L, (w.b[1] - w.a[1]) / L];
+      for (const h of w.huecos || []) {
+        const p0 = [w.a[0] + u[0] * h.t0 / esc, w.a[1] + u[1] * h.t0 / esc], p1 = [w.a[0] + u[0] * (h.t0 + h.ancho) / esc, w.a[1] + u[1] * (h.t0 + h.ancho) / esc];
+        g.strokeStyle = COL[h.clase]; g.lineWidth = Math.max(w.espesor / esc * 0.5, 4 * px); g.globalAlpha = w.descartada ? 0.3 : 0.9;
+        g.beginPath(); g.moveTo(...p0); g.lineTo(...p1); g.stroke(); g.globalAlpha = 1;
+      }
+    }
+    // Calibración guardada
+    if (planta.calibracion && herramienta === 'calibrar') linea(g, planta.calibracion.a, planta.calibracion.b, '#0a7d32', px, `${fmt(planta.calibracion.distancia)} m`);
+    // Cadena en curso
+    const cur = st.current.cursor;
+    const cad = cadenaRef.current;
+    if (cad) {
+      g.strokeStyle = '#ff2d55'; g.lineWidth = 3 * px; g.beginPath();
+      cad.puntos.forEach((p, i) => (i ? g.lineTo(...p) : g.moveTo(...p)));
+      if (cur) g.lineTo(...cur.p);
+      if (cad.tipo !== 'muro' && cur) g.lineTo(...cad.puntos[0]);
+      g.stroke();
+      cad.puntos.forEach((p, i) => punto(g, p, px, i === 0 && cad.tipo !== 'muro' ? '#ff2d55' : '#fff'));
+      if (cur && esc) {
+        const prev = cad.puntos.at(-1);
+        const L = dist(prev, cur.p) * esc;
+        rotulo(g, `${fmt(L)} m`, (prev[0] + cur.p[0]) / 2, (prev[1] + cur.p[1]) / 2, px);
+      }
+    }
+    if (st.current.calib.length) {
+      const a = st.current.calib[0], b = st.current.calib[1] || cur?.p;
+      punto(g, a, px, '#0a7d32');
+      if (b) linea(g, a, b, '#0a7d32', px, `${Math.round(dist(a, b))} px`);
+    }
+    if (cur && herramienta !== 'mover') {
+      punto(g, cur.p, px, cur.tipo ? '#ffc400' : '#ff2d55', cur.tipo ? 9 : 6);
+    }
+    g.restore();
+
+    // Lupa para ver lo que queda bajo el dedo
+    const lp = st.current.lupa;
+    if (lp && cur) {
+      const R = 62, cx = Math.min(W - R - 8, Math.max(R + 8, lp[0])), cy = lp[1] - 120 < R + 8 ? lp[1] + 120 : lp[1] - 120;
+      g.save();
+      g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.clip();
+      const k = 2.5, [sx, sy] = aPantalla(cur.p);
+      g.drawImage(cv, (sx - R / k) * dpr, (sy - R / k) * dpr, (2 * R / k) * dpr, (2 * R / k) * dpr, cx - R, cy - R, 2 * R, 2 * R);
+      g.strokeStyle = '#ff2d55'; g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(cx - 14, cy); g.lineTo(cx + 14, cy); g.moveTo(cx, cy - 14); g.lineTo(cx, cy + 14); g.stroke();
+      g.restore();
+      g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.lineWidth = 4; g.strokeStyle = '#111'; g.stroke();
+    }
+  };
+  repintar.current = () => requestAnimationFrame(pintar);
+
+  useEffect(() => { repintar.current(); });
+  useEffect(() => {
+    const ro = new ResizeObserver(() => repintar.current());
+    ro.observe(caja.current);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => { st.current.calib = []; st.current.cursor = null; repintar.current(); }, [herramienta]);
+
+  // ---------- Gestos ----------
+  const local = (ev) => { const r = caja.current.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; };
+  const previoCursor = () => (herramienta === 'calibrar' ? st.current.calib[0] : cadenaRef.current?.puntos.at(-1));
+
+  const onDown = (ev) => {
+    caja.current.setPointerCapture(ev.pointerId);
+    const s = st.current;
+    s.punteros.set(ev.pointerId, local(ev));
+    if (s.punteros.size === 2) {
+      const [a, b] = [...s.punteros.values()];
+      s.pinza = { d: dist(a, b), m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], v: { ...vista.current } };
+      s.arrastre = null; s.lupa = null; s.cursor = null; repintar.current();
+      return;
+    }
+    const p = local(ev);
+    s.arrastre = { inicio: p, v: { ...vista.current }, movido: false, tipo: ev.pointerType, boton: ev.button };
+    if (ev.pointerType !== 'mouse' && herramienta !== 'mover') {
+      s.lupa = p;
+      s.cursor = imanar(aPlano(...p), previoCursor(), herramienta === 'muro');
+      repintar.current();
+    }
+  };
+  const onMove = (ev) => {
+    const s = st.current;
+    const p = local(ev);
+    if (s.punteros.has(ev.pointerId)) s.punteros.set(ev.pointerId, p);
+    if (s.pinza && s.punteros.size >= 2) {
+      const [a, b] = [...s.punteros.values()];
+      const d = dist(a, b), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const k = Math.max(0.05, Math.min(40, s.pinza.v.s * d / s.pinza.d)) / s.pinza.v.s;
+      vista.current = { s: s.pinza.v.s * k, x: m[0] - (s.pinza.m[0] - s.pinza.v.x) * k, y: m[1] - (s.pinza.m[1] - s.pinza.v.y) * k };
+      repintar.current();
+      return;
+    }
+    const ar = s.arrastre;
+    const dibujoTactil = ar && ar.tipo !== 'mouse' && herramienta !== 'mover';
+    if (ar && !dibujoTactil) {
+      if (dist(p, ar.inicio) > 8) ar.movido = true;
+      if (ar.movido) { vista.current = { ...ar.v, x: ar.v.x + p[0] - ar.inicio[0], y: ar.v.y + p[1] - ar.inicio[1] }; repintar.current(); return; }
+    }
+    if (herramienta !== 'mover' && (ev.pointerType === 'mouse' || dibujoTactil)) {
+      s.cursor = imanar(aPlano(...p), previoCursor(), herramienta === 'muro');
+      if (dibujoTactil) s.lupa = p;
+      repintar.current();
+    }
+  };
+  const onUp = (ev) => {
+    const s = st.current;
+    s.punteros.delete(ev.pointerId);
+    if (s.pinza) { if (s.punteros.size < 2) s.pinza = null; s.arrastre = null; return; }
+    const ar = s.arrastre;
+    s.arrastre = null;
+    if (!ar) return;
+    const dibujoTactil = ar.tipo !== 'mouse' && herramienta !== 'mover';
+    if (ar.movido && !dibujoTactil) return;
+    if (ar.boton !== 0 && ar.tipo === 'mouse') return;
+    const p = local(ev);
+    s.lupa = null;
+    if (ar.tipo !== 'mouse') s.cursor = null;
+    colocar(aPlano(...p));
+    repintar.current();
+  };
+  const onWheel = (ev) => {
+    const p = local(ev), v = vista.current;
+    const k = Math.exp(-ev.deltaY * 0.0015);
+    const s = Math.max(0.05, Math.min(40, v.s * k)), kk = s / v.s;
+    vista.current = { s, x: p[0] - (p[0] - v.x) * kk, y: p[1] - (p[1] - v.y) * kk };
+    repintar.current();
+  };
+  useEffect(() => {
+    const el = caja.current;
+    const f = (e) => { e.preventDefault(); onWheel(e); };
+    el.addEventListener('wheel', f, { passive: false });
+    return () => el.removeEventListener('wheel', f);
+  });
+
+  useEffect(() => { forzar((x) => x + 1); }, [cadena]);
+
+  return (
+    <div className="lienzo" ref={caja} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+      onPointerLeave={(e) => { if (e.pointerType === 'mouse') { st.current.cursor = null; repintar.current(); } }}>
+      <canvas ref={lienzo} />
+      <div className="zoom-btns">
+        <button className="btn-redondo" onClick={(e) => { e.stopPropagation(); zoomCentro(1.4); }} onPointerDown={(e) => e.stopPropagation()} aria-label="Acercar">+</button>
+        <button className="btn-redondo" onClick={(e) => { e.stopPropagation(); zoomCentro(1 / 1.4); }} onPointerDown={(e) => e.stopPropagation()} aria-label="Alejar">−</button>
+        <button className="btn-redondo txt" onClick={(e) => { e.stopPropagation(); encuadrar(); }} onPointerDown={(e) => e.stopPropagation()} aria-label="Ver todo el plano">Todo</button>
+      </div>
+    </div>
+  );
+
+  function zoomCentro(k) {
+    const c = caja.current, v = vista.current;
+    const p = [c.clientWidth / 2, c.clientHeight / 2];
+    const s = Math.max(0.05, Math.min(40, v.s * k)), kk = s / v.s;
+    vista.current = { s, x: p[0] - (p[0] - v.x) * kk, y: p[1] - (p[1] - v.y) * kk };
+    repintar.current();
+  }
+}
+
+function punto(g, p, px, color, r = 6) {
+  g.beginPath(); g.arc(p[0], p[1], r * px, 0, Math.PI * 2);
+  g.fillStyle = color; g.fill(); g.lineWidth = 2 * px; g.strokeStyle = '#111'; g.stroke();
+}
+function linea(g, a, b, color, px, texto) {
+  g.strokeStyle = color; g.lineWidth = 3 * px; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke();
+  punto(g, a, px, color); punto(g, b, px, color);
+  rotulo(g, texto, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, px);
+}
+function rotulo(g, texto, x, y, px) {
+  g.font = `700 ${18 * px}px system-ui, sans-serif`;
+  const w = g.measureText(texto).width;
+  g.fillStyle = '#111'; g.fillRect(x - w / 2 - 6 * px, y - 30 * px, w + 12 * px, 24 * px);
+  g.fillStyle = '#ffc400'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(texto, x, y - 18 * px);
+}
+function etiqueta(g, t, x, y, px, fg, bg) {
+  g.beginPath(); g.arc(x, y, 11 * px, 0, Math.PI * 2); g.fillStyle = bg; g.fill();
+  g.lineWidth = 2 * px; g.strokeStyle = '#111'; g.stroke();
+  g.font = `800 ${13 * px}px system-ui, sans-serif`; g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(t, x, y + 0.5 * px);
+}

@@ -1,0 +1,17 @@
+~V|SOFT S.A.|FIEBDC-3/2016|Presto 22|||ANSI||
+~C|VIV##||Vivienda tipo|0|091226|0|
+~C|04#||REVESTIMIENTOS Y PAVIMENTOS|0|091226|0|
+~C|04.01|m2|Pavimento porcelánico rectificado 60x60 cm gris|38.5|091226|0|
+~C|04.02|m2|Alicatado baño gres 30x60 cm blanco mate|29.9|091226|0|
+~C|04.03|m2|Tarima flotante roble 120x20 cm|42|091226|0|
+~C|05#||PINTURAS|0|091226|0|
+~C|05.01|m2|Pintura plástica lisa mate en paramentos verticales|6.2|091226|0|
+~C|06#||FALSOS TECHOS|0|091226|0|
+~C|06.01|m2|Falso techo continuo placa de yeso laminado 15 mm|24|091226|0|
+~C|MT001|m2|Baldosa porcelánica 60x60|18|091226|3|
+~D|VIV##|04#\1\1\05#\1\1\06#\1\1\|
+~D|04#|04.01\1\95\04.02\1\40\04.03\1\20\|
+~D|05#|05.01\1\210\|
+~D|06#|06.01\1\9.7\|
+~D|04.01|MT001\1\1.05\|
+~T|04.01|Suministro y colocación de pavimento porcelánico rectificado 60x60 cm, recibido con adhesivo C2TE.|
