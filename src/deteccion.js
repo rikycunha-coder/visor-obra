@@ -4,7 +4,8 @@
 import { cargarImagen } from './util.js';
 
 export async function detectarMuros(planoSrc, escala, opciones = {}) {
-  const { espMin = 0.05, espMax = 0.6, largoMin = 0.6, tramoMin = 0.15, huecoMax = 2.6, umbral = 110 } = opciones;
+  const { espMin = 0.05, espMax = 0.6, largoMin = 0.6, tramoMin = 0.15, huecoMax = 2.6 } = opciones;
+  const umbral = 110;
   const img = await cargarImagen(planoSrc);
   const f = Math.max(1, Math.round(0.02 / escala)); // trabajamos a ~2 cm por píxel
   const W = Math.floor(img.naturalWidth / f), H = Math.floor(img.naturalHeight / f);
@@ -14,10 +15,18 @@ export async function detectarMuros(planoSrc, escala, opciones = {}) {
   g.drawImage(img, 0, 0, W, H);
   const d = g.getImageData(0, 0, W, H).data;
   const osc = new Uint8Array(W * H);
+  const lum = new Uint8Array(W * H);
+  const hist = new Uint32Array(256);
   for (let i = 0; i < W * H; i++) {
-    const l = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
-    osc[i] = l < umbral ? 1 : 0;
+    lum[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    hist[lum[i]]++;
   }
+  // Umbral automático: los muros suelen ir rellenos de negro o de un gris uniforme.
+  // Buscamos el tono oscuro/medio más abundante (el relleno) y ponemos el corte un poco por encima.
+  let pico = 0;
+  for (let v = 20; v < 190; v++) if (hist[v] > hist[pico]) pico = v;
+  const corte = opciones.umbral ?? (hist[pico] > W * H * 0.002 ? Math.min(200, Math.max(umbral, pico + 30)) : umbral);
+  for (let i = 0; i < W * H; i++) osc[i] = lum[i] < corte ? 1 : 0;
   const m = escala * f; // metros por píxel de trabajo
   const lmin = tramoMin / m;
   const bandas = (horiz) => {
@@ -94,7 +103,93 @@ export async function detectarMuros(planoSrc, escala, opciones = {}) {
     }
     return out.filter((w) => w.largo * escala >= largoMin);
   };
-  const hs = unir(bandas(true)), vs = unir(bandas(false));
+  // Lectura a resolución completa (para muros dibujados solo con dos líneas y para afinar espesores)
+  const cf = document.createElement('canvas');
+  cf.width = img.naturalWidth; cf.height = img.naturalHeight;
+  const gf = cf.getContext('2d', { willReadFrequently: true });
+  gf.drawImage(img, 0, 0);
+  const FW = cf.width, FH = cf.height;
+  const df = gf.getImageData(0, 0, FW, FH).data;
+  const lumF = (x, y) => { const i = (y * FW + x) * 4; return 0.299 * df[i] + 0.587 * df[i + 1] + 0.114 * df[i + 2]; };
+  // Muros de "doble línea": tabiques y trasdosados dibujados con dos trazos negros paralelos y
+  // el interior blanco o con relleno claro. Las tramas grises (pavimentos, alicatados) no cuentan.
+  const pares = (horiz) => {
+    const N = horiz ? FH : FW, M = horiz ? FW : FH;
+    const tinta = (i, j) => (horiz ? lumF(j, i) : lumF(i, j)) < 128;
+    const lmin = 0.5 / escala, grosorMax = Math.max(3, 0.03 / escala);
+    let activas = [];
+    const lineas = [];
+    for (let i = 0; i < N; i++) {
+      const tramos = [];
+      let ini = -1, hueco = 0;
+      for (let j = 0; j <= M; j++) {
+        const v = j < M && tinta(i, j);
+        if (v) { if (ini < 0) ini = j; hueco = 0; }
+        else if (ini >= 0) {
+          hueco++;
+          if (hueco > 2 || j === M) { const fin = j - hueco; if (fin - ini + 1 >= lmin) tramos.push([ini, fin]); ini = -1; hueco = 0; }
+        }
+      }
+      const siguen = [], usados = new Set();
+      for (const k of activas) {
+        const t = tramos.find((t) => !usados.has(t) && Math.min(t[1], k.b) - Math.max(t[0], k.a) >= 0.8 * Math.max(k.b - k.a, t[1] - t[0]));
+        if (t) { usados.add(t); k.i1 = i; siguen.push(k); } else lineas.push(k);
+      }
+      for (const t of tramos) if (!usados.has(t)) siguen.push({ a: t[0], b: t[1], i0: i, i1: i });
+      activas = siguen;
+    }
+    lineas.push(...activas);
+    // fuera: líneas casi tan largas como la hoja (marco del plano, cajetín)
+    const finas = lineas
+      .filter((l) => l.i1 - l.i0 + 1 <= grosorMax && l.b - l.a < 0.6 * M)
+      .map((l) => ({ c: (l.i0 + l.i1) / 2, a: l.a, b: l.b, g: l.i1 - l.i0 + 1 }))
+      .sort((p, q) => p.c - q.c);
+    const solapa = (p, q) => Math.min(p.b, q.b) - Math.max(p.a, q.a);
+    const sMin = 0.04 / escala, sMax = 0.35 / escala;
+    // ¿Peldaños o trama? Varias líneas seguidas con la misma separación -> no es un muro
+    const serie = (idx, s, dir) => {
+      let n = 0, actual = finas[idx];
+      for (let paso = 0; paso < 4; paso++) {
+        const sig = finas.find((o) => Math.abs(o.c - (actual.c + dir * s)) <= s * 0.25 && solapa(o, actual) >= 0.5 * (actual.b - actual.a));
+        if (!sig) break;
+        n++; actual = sig;
+      }
+      return n;
+    };
+    const out = [];
+    for (let i = 0; i < finas.length; i++) {
+      const p = finas[i];
+      for (let j = i + 1; j < finas.length; j++) {
+        const q = finas[j];
+        const s = q.c - p.c;
+        if (s > sMax) break;
+        if (s < sMin) continue;
+        const ov = solapa(p, q);
+        if (ov < lmin || ov < 0.5 * Math.min(p.b - p.a, q.b - q.a)) continue;
+        const a = Math.max(p.a, q.a), b = Math.min(p.b, q.b);
+        // interior: no debe ser relleno oscuro (eso ya lo detectan las bandas)
+        let osc2 = 0, tot = 0;
+        const mid = Math.round((p.c + q.c) / 2);
+        for (let k = a; k < b; k += 3) { tot++; if ((horiz ? lumF(k, mid) : lumF(mid, k)) < corte) osc2++; }
+        if (osc2 / tot > 0.5) break;
+        if (serie(i, s, -1) + serie(j, s, 1) >= 2) break;
+        out.push({ horiz, c: (p.c + q.c) / 2, a, b, esp: (s + (p.g + q.g) / 2) * escala, lin: [p, q] });
+        break; // solo la pareja más cercana
+      }
+    }
+    // Unir parejas encadenadas (muro con tres líneas, p. ej. tabique + aislante)
+    const res = [];
+    for (const w of out) {
+      const prev = res.find((o) => o.lin[1] === w.lin[0] && (w.c - o.c) * escala + (o.esp + w.esp) / 2 <= 0.4);
+      if (prev) {
+        const e0 = prev.c - prev.esp / escala / 2, e1 = w.c + w.esp / escala / 2;
+        prev.c = (e0 + e1) / 2; prev.esp = (e1 - e0) * escala; prev.lin = [prev.lin[0], w.lin[1]];
+        prev.a = Math.max(prev.a, w.a); prev.b = Math.min(prev.b, w.b); prev.doble = true;
+      } else res.push({ ...w, doble: true });
+    }
+    return res.filter((w) => w.esp >= espMin);
+  };
+  const hs = unir([...bandas(true), ...pares(true)]), vs = unir([...bandas(false), ...pares(false)]);
   // Unir esquinas: llevamos cada extremo al eje del muro perpendicular si está dentro de su grosor
   const tol = (w) => (w.esp / escala) * 0.75 + 0.05 / escala;
   const ajustar = (w, otros) => {
@@ -112,11 +207,8 @@ export async function detectarMuros(planoSrc, escala, opciones = {}) {
   vs.forEach((w) => ajustar(w, hs));
   const r = (v) => Math.round(v * 100) / 100;
   // Afinar el espesor midiendo a resolución completa en varias secciones del muro
-  const cf = document.createElement('canvas');
-  cf.width = img.naturalWidth; cf.height = img.naturalHeight;
-  const gf = cf.getContext('2d', { willReadFrequently: true });
-  gf.drawImage(img, 0, 0);
   for (const w of [...hs, ...vs]) {
+    if (w.doble) continue; // en los de doble línea el espesor ya es la separación entre trazos
     const medidas = [];
     const span = Math.round((w.esp / escala) * 1.5 + 12);
     for (let n = 1; n <= 11; n++) {
@@ -126,7 +218,7 @@ export async function detectarMuros(planoSrc, escala, opciones = {}) {
       const c = Math.round(w.c);
       const x = w.horiz ? pos : c - span, y = w.horiz ? c - span : pos;
       const dd = gf.getImageData(Math.max(0, x), Math.max(0, y), w.horiz ? 1 : 2 * span, w.horiz ? 2 * span : 1).data;
-      const oscuro = (i) => i >= 0 && i * 4 < dd.length && 0.299 * dd[i * 4] + 0.587 * dd[i * 4 + 1] + 0.114 * dd[i * 4 + 2] < umbral;
+      const oscuro = (i) => i >= 0 && i * 4 < dd.length && 0.299 * dd[i * 4] + 0.587 * dd[i * 4 + 1] + 0.114 * dd[i * 4 + 2] < corte;
       let i0 = span, i1 = span;
       if (!oscuro(span)) continue;
       while (oscuro(i0 - 1)) i0--;
@@ -153,7 +245,13 @@ export async function detectarMuros(planoSrc, escala, opciones = {}) {
       partidos.push({ ...w, a, b, huecos: w.huecos.filter((h) => h.a >= a - 1 && h.b <= b + 1) });
     }
   }
-  return partidos.map((w) => ({
+  const z = opciones.zona;
+  const enZona = (w) => {
+    if (!z) return true;
+    const mx = w.horiz ? (w.a + w.b) / 2 : w.c, my = w.horiz ? w.c : (w.a + w.b) / 2;
+    return mx >= z[0] && mx <= z[2] && my >= z[1] && my <= z[3];
+  };
+  return partidos.filter(enZona).map((w) => ({
     a: w.horiz ? [w.a, w.c] : [w.c, w.a],
     b: w.horiz ? [w.b, w.c] : [w.c, w.b],
     espesor: Math.max(0.05, r(w.esp)),

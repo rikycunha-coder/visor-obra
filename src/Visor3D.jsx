@@ -1,10 +1,10 @@
 // Maqueta 3D (Three.js). Se reconstruye a partir de lo trazado; cada cara es una "superficie"
 // que se puede tocar para seleccionarla o para aplicarle un color RAL o un material.
-import { useEffect, useRef, forwardRef, useImperativeHandle } from 'react';
+import { useEffect, useRef, useState, forwardRef, useImperativeHandle } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { dist } from './util.js';
-import { huecosDe } from './modelo.js';
+import { huecosDe, peldanos } from './modelo.js';
 import { texturaMaterial } from './texturas.js';
 import { RAL } from './ral.js';
 
@@ -21,6 +21,7 @@ export function visible(el, capas) {
 }
 
 const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, onTocar }, ref) {
+  // planta = planta activa (la que se edita); se dibujan todas las plantas visibles
   const caja = useRef(null);
   const t = useRef(null); // { renderer, scene, camera, controls, modelo, plano, render }
 
@@ -78,10 +79,11 @@ const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, on
     const T = t.current;
     const { modelo, render } = T;
     for (const ch of [...modelo.children]) { modelo.remove(ch); ch.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); }); }
-    const esc = planta.escala;
-    if (!esc) { render(); return; }
+    if (!planta.escala) { render(); return; }
     const corte = capas.corte;
     T.plano.constant = corte == null ? 1000 : planta.cota + corte;
+    // Plantas a dibujar: las visibles; con corte, solo la activa y las de debajo
+    const plantas = obra.plantas.filter((pl) => pl.escala && capas.plantas?.[pl.id] !== false && (capas.soloPlanta ? pl.id === planta.id : true) && (corte == null || pl.cota <= planta.cota));
     const clip = [T.plano];
     const mats = new Map(obra.materiales.map((m) => [m.id, m]));
     const selId = seleccion?.elId ? `${seleccion.elId}:${seleccion.cara || ''}` : null;
@@ -104,102 +106,159 @@ const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, on
       borde.renderOrder = 10; borde.raycast = () => {};
       mesh.add(ov, borde);
     };
-    const P = (p) => [p[0] * esc, p[1] * esc];
-    const desplazar = (tipo) => (capas.explosion ? NIVEL[tipo] * 1.0 : 0);
+    plantas.sort((a, b) => a.cota - b.cota).forEach((pl, nivel) => {
+      const esc = pl.escala, o = pl.origen || [0, 0];
+      const P = (p) => [(p[0] - o[0]) * esc, (p[1] - o[1]) * esc];
+      // en la vista explosionada las plantas se separan 3 m más, y dentro de cada planta sus capas
+      const cotaP = pl.cota + (capas.explosion ? nivel * 3 : 0);
+      const desplazar = (tipo) => (capas.explosion ? NIVEL[tipo] * 0.7 : 0);
 
-    // Forjados
-    for (const e of planta.elementos.filter((x) => x.tipo === 'forjado' && visible(x, capas))) {
-      const sh = new THREE.Shape(e.puntos.map((p) => new THREE.Vector2(...P(p))));
-      const geo = new THREE.ExtrudeGeometry(sh, { depth: e.canto, bevelEnabled: false });
-      escalarUV(geo);
-      const mesh = new THREE.Mesh(geo, material(e.caras.sup, BASE.forjado, `${e.id}:sup`));
-      mesh.rotation.x = Math.PI / 2;
-      mesh.position.y = planta.cota + desplazar('forjado');
-      mesh.userData.surf = { elId: e.id, cara: 'sup' };
-      if (esSel(`${e.id}:sup`)) marcar(mesh);
-      modelo.add(mesh);
-    }
-    // Zonas (pavimentos y falsos techos)
-    for (const e of planta.elementos.filter((x) => x.tipo === 'zona' && visible(x, capas))) {
-      const sh = new THREE.Shape(e.puntos.map((p) => new THREE.Vector2(...P(p))));
-      const geo = new THREE.ShapeGeometry(sh);
-      const mesh = new THREE.Mesh(geo, material(e.caras.sup, BASE[e.tipoZona] || BASE.pavimento, `${e.id}:sup`, true));
-      mesh.rotation.x = Math.PI / 2;
-      const ft = e.tipoZona === 'falso_techo';
-      mesh.position.y = planta.cota + (ft ? e.cota : 0.015) + desplazar(ft ? 'falso_techo' : 'pavimento');
-      mesh.userData.surf = { elId: e.id, cara: 'sup' };
-      if (esSel(`${e.id}:sup`)) marcar(mesh);
-      modelo.add(mesh);
-    }
-    // Muros con sus huecos
-    const verCarp = capas.capitulos.carpinteria !== false && (!capas.aislar || capas.aislar === 'carpinteria');
-    for (const e of planta.elementos.filter((x) => x.tipo === 'muro')) {
-      const verMuro = visible(e, capas);
-      const huecos = huecosDe(planta, e.id).filter((h) => capas.fases[h.fase] !== false);
-      if (!verMuro && !(verCarp && huecos.length)) continue;
-      const a = P(e.a), b = P(e.b);
-      const L = dist(a, b);
-      if (L < 0.01) continue;
-      const g = new THREE.Group();
-      g.position.set(a[0], planta.cota + desplazar('muro'), a[1]);
-      g.rotation.y = -Math.atan2(b[1] - a[1], b[0] - a[0]);
-      modelo.add(g);
-      const hs = huecosDe(planta, e.id).map((h) => {
-        const ancho = Math.min(h.ancho, L), t0 = Math.max(0, Math.min(L - ancho, h.t0));
-        const alto = Math.min(h.alto, e.altura - h.alfeizar);
-        return { h, x0: t0, x1: t0 + ancho, y0: h.alfeizar, y1: h.alfeizar + alto };
-      }).filter((k) => k.y1 > k.y0 + 0.01);
-      if (verMuro) {
-        const forma = (espejo) => {
-          const s = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(L, 0), new THREE.Vector2(L, e.altura), new THREE.Vector2(0, e.altura)]);
-          for (const k of hs) {
-            const x0 = espejo ? L - k.x1 : k.x0, x1 = espejo ? L - k.x0 : k.x1;
-            s.holes.push(new THREE.Path([new THREE.Vector2(x0, k.y0), new THREE.Vector2(x0, k.y1), new THREE.Vector2(x1, k.y1), new THREE.Vector2(x1, k.y0)]));
+      // Forjados
+      for (const e of pl.elementos.filter((x) => x.tipo === 'forjado' && visible(x, capas))) {
+        const sh = new THREE.Shape(e.puntos.map((p) => new THREE.Vector2(...P(p))));
+        const geo = new THREE.ExtrudeGeometry(sh, { depth: e.canto, bevelEnabled: false });
+        escalarUV(geo);
+        const mesh = new THREE.Mesh(geo, material(e.caras.sup, BASE.forjado, `${e.id}:sup`));
+        mesh.rotation.x = Math.PI / 2;
+        mesh.position.y = cotaP + desplazar('forjado');
+        mesh.userData.surf = { elId: e.id, cara: 'sup' };
+        if (esSel(`${e.id}:sup`)) marcar(mesh);
+        modelo.add(mesh);
+      }
+      // Zonas (pavimentos y falsos techos)
+      for (const e of pl.elementos.filter((x) => x.tipo === 'zona' && visible(x, capas))) {
+        const sh = new THREE.Shape(e.puntos.map((p) => new THREE.Vector2(...P(p))));
+        const geo = new THREE.ShapeGeometry(sh);
+        const mesh = new THREE.Mesh(geo, material(e.caras.sup, BASE[e.tipoZona] || BASE.pavimento, `${e.id}:sup`, true));
+        mesh.rotation.x = Math.PI / 2;
+        const ft = e.tipoZona === 'falso_techo';
+        mesh.position.y = cotaP + (ft ? e.cota : 0.015) + desplazar(ft ? 'falso_techo' : 'pavimento');
+        mesh.userData.surf = { elId: e.id, cara: 'sup' };
+        if (esSel(`${e.id}:sup`)) marcar(mesh);
+        modelo.add(mesh);
+      }
+      // Pilares
+      for (const e of pl.elementos.filter((x) => x.tipo === 'pilar' && visible(x, capas))) {
+        const geo = new THREE.BoxGeometry(e.ancho, e.altura, e.fondo);
+        const mesh = new THREE.Mesh(geo, material(e.caras.sup, BASE.estructura, `${e.id}:sup`));
+        const [x, z] = P(e.centro);
+        mesh.position.set(x, cotaP + e.altura / 2 + desplazar('muro'), z);
+        mesh.userData.surf = { elId: e.id, cara: 'sup' };
+        if (esSel(`${e.id}:sup`)) marcar(mesh);
+        modelo.add(mesh);
+      }
+      // Escaleras: peldaños macizos de arranque a desembarco
+      for (const e of pl.elementos.filter((x) => x.tipo === 'escalera' && visible(x, capas))) {
+        const a = P(e.a), b = P(e.b), L = dist(a, b);
+        if (L < 0.1) continue;
+        const n = peldanos(e), huella = L / n, ch = e.altura / n;
+        const g = new THREE.Group();
+        g.position.set(a[0], cotaP + desplazar('muro'), a[1]);
+        g.rotation.y = -Math.atan2(b[1] - a[1], b[0] - a[0]);
+        const mm = material(e.caras.sup, BASE.estructura, `${e.id}:sup`);
+        for (let i = 0; i < n; i++) {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(huella, ch * (i + 1), e.ancho), mm);
+          m.position.set(huella * (i + 0.5), ch * (i + 1) / 2, 0);
+          m.userData.surf = { elId: e.id, cara: 'sup' };
+          if (esSel(`${e.id}:sup`)) marcar(m);
+          g.add(m);
+        }
+        modelo.add(g);
+      }
+      // Barandillas: pasamanos, montantes y vidrio
+      for (const e of pl.elementos.filter((x) => x.tipo === 'barandilla' && visible(x, capas))) {
+        const mm = material(e.caras.sup, BASE.marco, `${e.id}:sup`);
+        for (let i = 1; i < e.puntos.length; i++) {
+          const a = P(e.puntos[i - 1]), b = P(e.puntos[i]), L = dist(a, b);
+          if (L < 0.01) continue;
+          const g = new THREE.Group();
+          g.position.set(a[0], cotaP + desplazar('muro'), a[1]);
+          g.rotation.y = -Math.atan2(b[1] - a[1], b[0] - a[0]);
+          const piezas = [[L, 0.05, 0.05, L / 2, e.altura - 0.025]];
+          const nm = Math.max(1, Math.round(L / 1.2));
+          for (let k = 0; k <= nm; k++) piezas.push([0.04, e.altura, 0.04, (L * k) / nm, e.altura / 2]);
+          for (const [w, h, d, x, y] of piezas) {
+            const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mm);
+            m.position.set(x, y, 0); m.userData.surf = { elId: e.id, cara: 'sup' };
+            if (esSel(`${e.id}:sup`)) marcar(m);
+            g.add(m);
           }
-          return s;
-        };
-        const cuerpo = new THREE.Mesh(new THREE.ExtrudeGeometry(forma(false), { depth: e.espesor, bevelEnabled: false }), material(null, BASE[e.capitulo] || BASE.tabiqueria));
-        cuerpo.position.z = -e.espesor / 2;
-        cuerpo.userData.surf = { elId: e.id, cara: 'A' };
-        g.add(cuerpo);
-        const caraA = new THREE.Mesh(new THREE.ShapeGeometry(forma(false)), material(e.caras.A, BASE[e.capitulo] || BASE.tabiqueria, `${e.id}:A`));
-        caraA.position.z = e.espesor / 2 + 0.003;
-        caraA.userData.surf = { elId: e.id, cara: 'A' };
-        const caraB = new THREE.Mesh(new THREE.ShapeGeometry(forma(true)), material(e.caras.B, BASE[e.capitulo] || BASE.tabiqueria, `${e.id}:B`));
-        caraB.rotation.y = Math.PI;
-        caraB.position.set(L, 0, -e.espesor / 2 - 0.003);
-        caraB.userData.surf = { elId: e.id, cara: 'B' };
-        if (esSel(`${e.id}:A`)) marcar(caraA);
-        if (esSel(`${e.id}:B`)) marcar(caraB);
-        g.add(caraA, caraB);
-      }
-      // Carpintería: marco perimetral + vidrio u hoja
-      if (verCarp) for (const k of hs) {
-        if (!visible(k.h, { ...capas, aislar: null })) continue;
-        const surf = { elId: k.h.id, cara: 'marco' };
-        const mm = material(k.h.caras.marco, BASE.marco, `${k.h.id}:marco`);
-        const pr = 0.06, prof = Math.min(0.08, e.espesor * 0.8);
-        const w = k.x1 - k.x0, h = k.y1 - k.y0, cx = (k.x0 + k.x1) / 2, cy = (k.y0 + k.y1) / 2;
-        const barras = [[w, pr, cx, k.y1 - pr / 2], [pr, h, k.x0 + pr / 2, cy], [pr, h, k.x1 - pr / 2, cy]];
-        if (k.h.clase !== 'puerta') barras.push([w, pr, cx, k.y0 + pr / 2]);
-        for (const [bw, bh, x, y] of barras) {
-          const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, prof), mm);
-          m.position.set(x, y, 0); m.userData.surf = surf; g.add(m);
-          if (esSel(`${k.h.id}:marco`)) marcar(m);
-        }
-        if (k.h.clase === 'puerta') {
-          const hoja = new THREE.Mesh(new THREE.BoxGeometry(w - 2 * pr, h - pr, 0.04), mm);
-          hoja.position.set(cx, k.y0 + (h - pr) / 2, 0); hoja.userData.surf = surf; g.add(hoja);
-        } else {
-          const vidrio = new THREE.Mesh(new THREE.PlaneGeometry(w - 2 * pr, h - 2 * pr), new THREE.MeshStandardMaterial({ color: '#9fc3d9', transparent: true, opacity: 0.35, roughness: 0.1, side: THREE.DoubleSide, clippingPlanes: clip }));
-          vidrio.position.set(cx, cy, 0); vidrio.userData.surf = surf; g.add(vidrio);
+          const v = new THREE.Mesh(new THREE.PlaneGeometry(L, e.altura - 0.15), new THREE.MeshStandardMaterial({ color: '#9fc3d9', transparent: true, opacity: 0.3, side: THREE.DoubleSide, clippingPlanes: clip }));
+          v.position.set(L / 2, (e.altura - 0.15) / 2 + 0.05, 0); v.userData.surf = { elId: e.id, cara: 'sup' };
+          g.add(v);
+          modelo.add(g);
         }
       }
-    }
+      // Muros con sus huecos
+      const verCarp = capas.capitulos.carpinteria !== false && (!capas.aislar || capas.aislar === 'carpinteria');
+      for (const e of pl.elementos.filter((x) => x.tipo === 'muro')) {
+        const verMuro = visible(e, capas);
+        const huecos = huecosDe(pl, e.id).filter((h) => capas.fases[h.fase] !== false);
+        if (!verMuro && !(verCarp && huecos.length)) continue;
+        const a = P(e.a), b = P(e.b);
+        const L = dist(a, b);
+        if (L < 0.01) continue;
+        const g = new THREE.Group();
+        g.position.set(a[0], cotaP + desplazar('muro'), a[1]);
+        g.rotation.y = -Math.atan2(b[1] - a[1], b[0] - a[0]);
+        modelo.add(g);
+        const hs = huecosDe(pl, e.id).map((h) => {
+          const ancho = Math.min(h.ancho, L), t0 = Math.max(0, Math.min(L - ancho, h.t0));
+          const alto = Math.min(h.alto, e.altura - h.alfeizar);
+          return { h, x0: t0, x1: t0 + ancho, y0: h.alfeizar, y1: h.alfeizar + alto };
+        }).filter((k) => k.y1 > k.y0 + 0.01);
+        if (verMuro) {
+          const forma = (espejo) => {
+            const s = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(L, 0), new THREE.Vector2(L, e.altura), new THREE.Vector2(0, e.altura)]);
+            for (const k of hs) {
+              const x0 = espejo ? L - k.x1 : k.x0, x1 = espejo ? L - k.x0 : k.x1;
+              s.holes.push(new THREE.Path([new THREE.Vector2(x0, k.y0), new THREE.Vector2(x0, k.y1), new THREE.Vector2(x1, k.y1), new THREE.Vector2(x1, k.y0)]));
+            }
+            return s;
+          };
+          const cuerpo = new THREE.Mesh(new THREE.ExtrudeGeometry(forma(false), { depth: e.espesor, bevelEnabled: false }), material(null, BASE[e.capitulo] || BASE.tabiqueria));
+          cuerpo.position.z = -e.espesor / 2;
+          cuerpo.userData.surf = { elId: e.id, cara: 'A' };
+          g.add(cuerpo);
+          const caraA = new THREE.Mesh(new THREE.ShapeGeometry(forma(false)), material(e.caras.A, BASE[e.capitulo] || BASE.tabiqueria, `${e.id}:A`));
+          caraA.position.z = e.espesor / 2 + 0.003;
+          caraA.userData.surf = { elId: e.id, cara: 'A' };
+          const caraB = new THREE.Mesh(new THREE.ShapeGeometry(forma(true)), material(e.caras.B, BASE[e.capitulo] || BASE.tabiqueria, `${e.id}:B`));
+          caraB.rotation.y = Math.PI;
+          caraB.position.set(L, 0, -e.espesor / 2 - 0.003);
+          caraB.userData.surf = { elId: e.id, cara: 'B' };
+          if (esSel(`${e.id}:A`)) marcar(caraA);
+          if (esSel(`${e.id}:B`)) marcar(caraB);
+          g.add(caraA, caraB);
+        }
+        // Carpintería: marco perimetral + vidrio u hoja
+        if (verCarp) for (const k of hs) {
+          if (!visible(k.h, { ...capas, aislar: null })) continue;
+          const surf = { elId: k.h.id, cara: 'marco' };
+          const mm = material(k.h.caras.marco, BASE.marco, `${k.h.id}:marco`);
+          const pr = 0.06, prof = Math.min(0.08, e.espesor * 0.8);
+          const w = k.x1 - k.x0, h = k.y1 - k.y0, cx = (k.x0 + k.x1) / 2, cy = (k.y0 + k.y1) / 2;
+          const barras = [[w, pr, cx, k.y1 - pr / 2], [pr, h, k.x0 + pr / 2, cy], [pr, h, k.x1 - pr / 2, cy]];
+          if (k.h.clase !== 'puerta') barras.push([w, pr, cx, k.y0 + pr / 2]);
+          for (const [bw, bh, x, y] of barras) {
+            const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, prof), mm);
+            m.position.set(x, y, 0); m.userData.surf = surf; g.add(m);
+            if (esSel(`${k.h.id}:marco`)) marcar(m);
+          }
+          if (k.h.clase === 'puerta') {
+            const hoja = new THREE.Mesh(new THREE.BoxGeometry(w - 2 * pr, h - pr, 0.04), mm);
+            hoja.position.set(cx, k.y0 + (h - pr) / 2, 0); hoja.userData.surf = surf; g.add(hoja);
+          } else {
+            const vidrio = new THREE.Mesh(new THREE.PlaneGeometry(w - 2 * pr, h - 2 * pr), new THREE.MeshStandardMaterial({ color: '#9fc3d9', transparent: true, opacity: 0.35, roughness: 0.1, side: THREE.DoubleSide, clippingPlanes: clip }));
+            vidrio.position.set(cx, cy, 0); vidrio.userData.surf = surf; g.add(vidrio);
+          }
+        }
+      }
+    });
     // Encuadrar la primera vez que hay geometría
     if (!T.encuadrado && modelo.children.length) { encuadrar(); T.encuadrado = true; }
     render();
-  }, [obra.materiales, planta, capas, seleccion]);
+  }, [obra.materiales, obra.plantas, planta, capas, seleccion]);
 
   function encuadrar(cenital = false) {
     const T = t.current;
@@ -232,6 +291,54 @@ const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, on
   }));
 
   const toque = useRef(null);
+  // ---------- Paseo a la altura de los ojos ----------
+  const [paseo, setPaseo] = useState(false);
+  const empujar = useRef(null);
+  const entrarPaseo = () => {
+    const T = t.current;
+    const box = new THREE.Box3().setFromObject(T.modelo);
+    if (box.isEmpty()) return;
+    const c = box.getCenter(new THREE.Vector3());
+    const y = planta.cota + 1.6;
+    T.camera.position.set(c.x, y, c.z);
+    T.controls.target.set(c.x, y, c.z - 0.1);
+    Object.assign(T.controls, { enableZoom: false, enablePan: false, rotateSpeed: -0.35, minPolarAngle: Math.PI * 0.2, maxPolarAngle: Math.PI * 0.8 });
+    T.camera.fov = 70; T.camera.near = 0.05; T.camera.updateProjectionMatrix();
+    T.controls.update(); T.render();
+    setPaseo(true);
+  };
+  const salirPaseo = () => {
+    const T = t.current;
+    Object.assign(T.controls, { enableZoom: true, enablePan: true, rotateSpeed: 1, minPolarAngle: 0, maxPolarAngle: Math.PI * 0.495 });
+    T.camera.fov = 45; T.camera.near = 0.1; T.camera.updateProjectionMatrix();
+    setPaseo(false);
+    encuadrar(false);
+  };
+  // avanzar (1) / retroceder (-1) / girar (±) mientras se mantiene pulsado
+  const paso = (avance, giro) => {
+    const T = t.current;
+    const dir = new THREE.Vector3().subVectors(T.controls.target, T.camera.position);
+    dir.y = 0;
+    if (dir.lengthSq() < 1e-8) return;
+    dir.normalize();
+    if (giro) {
+      dir.applyAxisAngle(new THREE.Vector3(0, 1, 0), giro * 0.06);
+      const d = T.controls.target.clone().sub(T.camera.position);
+      T.controls.target.copy(T.camera.position).add(new THREE.Vector3(dir.x * 0.1, d.y, dir.z * 0.1));
+    } else {
+      const v = dir.multiplyScalar(avance * 0.12);
+      T.camera.position.add(v); T.controls.target.add(v);
+    }
+    T.controls.update(); T.render();
+  };
+  const mantener = (avance, giro) => ({
+    onPointerDown: (e) => { e.stopPropagation(); paso(avance, giro); clearInterval(empujar.current); empujar.current = setInterval(() => paso(avance, giro), 40); },
+    onPointerUp: (e) => { e.stopPropagation(); clearInterval(empujar.current); },
+    onPointerLeave: () => clearInterval(empujar.current),
+    onPointerCancel: () => clearInterval(empujar.current)
+  });
+  useEffect(() => () => clearInterval(empujar.current), []);
+
   return (
     <div className="lienzo" ref={caja}
       onPointerDown={(e) => { toque.current = [e.clientX, e.clientY]; }}
@@ -241,9 +348,24 @@ const Visor3D = forwardRef(function Visor3D({ obra, planta, capas, seleccion, on
         onTocar(superficieEn(e.clientX, e.clientY));
       }}>
       <div className="zoom-btns">
-        <button className="btn-redondo txt" onClick={() => encuadrar(false)}>3D</button>
-        <button className="btn-redondo txt" onClick={() => encuadrar(true)}>Planta</button>
+        {!paseo && <>
+          <button className="btn-redondo txt" onClick={() => encuadrar(false)}>3D</button>
+          <button className="btn-redondo txt" onClick={() => encuadrar(true)}>Planta</button>
+          <button className="btn-redondo txt" onClick={entrarPaseo} aria-label="Pasear por dentro a la altura de los ojos">Pasear</button>
+        </>}
+        {paseo && <button className="btn-redondo txt" onClick={salirPaseo}>Salir</button>}
       </div>
+      {paseo && (
+        <div className="cruceta" onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
+          <button className="btn-redondo" aria-label="Avanzar" {...mantener(1, 0)}>▲</button>
+          <div>
+            <button className="btn-redondo" aria-label="Girar a la izquierda" {...mantener(0, 1)}>◀</button>
+            <button className="btn-redondo" aria-label="Girar a la derecha" {...mantener(0, -1)}>▶</button>
+          </div>
+          <button className="btn-redondo" aria-label="Retroceder" {...mantener(-1, 0)}>▼</button>
+          <small>Arrastra el dedo por la pantalla para mirar alrededor</small>
+        </div>
+      )}
     </div>
   );
 });

@@ -7,21 +7,22 @@ const normUd = (u) => {
   if (['m2', 'm²'].includes(s)) return 'm²';
   if (['m', 'ml', 'm.l.'].includes(s)) return 'ml';
   if (['m3'].includes(s)) return 'm³';
-  if (['u', 'ud', 'uds', 'un', 'unidad'].includes(s)) return 'ud';
+  if (['u', 'ud', 'uds', 'un', 'unidad', 'ut', 'ut.', 'u.', 'unitat'].includes(s)) return 'ud';
+  if (['kg'].includes(s)) return 'kg';
   return s || '';
 };
 
 // Deducir tipo y formato de pieza a partir del texto de la partida
 const TIPOS = [
-  [/porcel|gres|cer[aá]mic|azulej|alicat|baldos/i, 'Baldosa cerámica'],
-  [/m[aá]rmol|granito|piedra|pizarra|caliza/i, 'Piedra natural'],
-  [/tarima|parquet|madera|roble|haya/i, 'Madera'],
+  [/porcel|gres|cer[aá]mic|azulej|alicat|baldos|rajol|enrajol/i, 'Baldosa cerámica'],
+  [/m[aá]rmol|granit|piedra|pedra|pizarra|pissarra|caliza/i, 'Piedra natural'],
+  [/tarima|parquet|madera|fusta natural|roble|roure|haya/i, 'Madera'],
   [/laminad|vin[ií]lic|pvc|linóleo|linoleo/i, 'Laminado / vinílico'],
-  [/pintura|pl[aá]stic|esmalte|temple|lacad/i, 'Pintura'],
-  [/monocapa|mortero|enfoscad|revoco|microcemento|yeso|guarnecid/i, 'Mortero / continuo'],
-  [/placa|pladur|cart[oó]n.yeso|panel|falso techo/i, 'Placa / panel'],
-  [/ladrillo|f[aá]brica|bloque/i, 'Fábrica vista'],
-  [/aluminio|pvc|carpinter|ventana|puerta/i, 'Carpintería']
+  [/pintura|pl[aá]stic|esmalt|temple|lacad/i, 'Pintura'],
+  [/ladrillo|totx|f[aá]brica|bloque|\bbloc\b/i, 'Fábrica vista'],
+  [/monocapa|morter|enfoscad|revoco|arrebos|microcemento|formig[oó] polit|yeso|guix|enguixat|guarnecid/i, 'Mortero / continuo'],
+  [/placa|plaques|pladur|cart[oó]n.yeso|panel|falso techo|cel ras|fals sostre|extradoss|trasdos|xapa|michelin/i, 'Placa / panel'],
+  [/alumini|pvc|carpinter|fusteria|ventana|finestr|puerta|porta|persian/i, 'Carpintería']
 ];
 export const TIPOS_MATERIAL = ['Baldosa cerámica', 'Piedra natural', 'Madera', 'Laminado / vinílico', 'Pintura', 'Mortero / continuo', 'Placa / panel', 'Fábrica vista', 'Carpintería', 'Otro'];
 export const COLOR_TIPO = {
@@ -80,23 +81,104 @@ export function leerBC3(texto) {
   return out;
 }
 
+// Lee una hoja Excel de presupuesto o de mediciones con formato libre: busca la fila de cabecera
+// (en castellano o catalán), entiende códigos en columnas de capítulo/subcapítulo y códigos en una
+// fila y el texto en la siguiente. Lee todas las hojas del libro.
+const RE = {
+  ud: /^(ut\.?|u\.?|ud\.?|uds\.?|unitat|unidad|unid\.?)$/i,
+  desc: /t[ií]tol|titulo|título|resum|resumen|descripci|concepte|concepto|nombre|denominaci/i,
+  cant: /quant|cantidad|medici|amidament|med\.?$/i,
+  cod: /^(codi|c[oó]digo|cod\.?|n[uú]m\.?|n[ºo°]\.?|partida|ref\.?)$/i,
+  cap: /cap[ií]t?ol|cap[ií]tulo/i,
+  tipo: /^(tipus|tipo|nat\.?|naturaleza)$/i
+};
+const IGNORAR_UD = new Set(['pa', 'p.a.', 'mes', 'cap', 'nt', 'h', '%', 'pa.']);
+const numero = (v) => {
+  if (typeof v === 'number') return v;
+  const t = String(v || '').trim().replace(/\s/g, '');
+  if (!t) return null;
+  const n = parseFloat(/,\d{1,3}$/.test(t) ? t.replace(/\./g, '').replace(',', '.') : t.replace(/,/g, ''));
+  return Number.isFinite(n) ? n : null;
+};
+const pareceCodigo = (t) => /^(\d+(\.\d+)*\.?|[A-Z]{1,6}[-_]?\d+[A-Za-z0-9.]*|cap[ií]t?ol\s+n[uú]m\.?\s*\d+:?)$/i.test(String(t).trim());
+
+function leerUnaHoja(filas, nombreHoja) {
+  // 1) cabecera
+  let h = -1, col = {};
+  for (let i = 0; i < Math.min(filas.length, 25) && h < 0; i++) {
+    const f = filas[i].map((c) => String(c).trim());
+    const iu = f.findIndex((c) => RE.ud.test(c));
+    const id = f.findIndex((c) => RE.desc.test(c));
+    if (iu >= 0 && id >= 0) {
+      h = i;
+      const descs = f.map((c, k) => (RE.desc.test(c) ? k : -1)).filter((k) => k >= 0);
+      col = {
+        ud: iu, desc: descs[0], texto: descs[1] ?? -1,
+        cant: f.findIndex((c) => RE.cant.test(c)),
+        tipo: f.findIndex((c) => RE.tipo.test(c)),
+        cods: f.map((c, k) => (RE.cod.test(c) || RE.cap.test(c) ? k : -1)).filter((k) => k >= 0 && k < descs[0])
+      };
+      if (!col.cods.length) col.cods = [0];
+    }
+  }
+  if (h < 0) return [];
+  const out = [];
+  let codPendiente = '', capitulo = '', ultima = null;
+  const capitulos = new Map(); // código -> título
+  for (const f of filas.slice(h + 1)) {
+    const celda = (k) => (k >= 0 ? String(f[k] ?? '').trim() : '');
+    let codigo = '';
+    for (const k of col.cods) if (celda(k)) codigo = celda(k);
+    let desc = celda(col.desc);
+    // En algunas hojas el texto va en una columna vacía de cabecera entre el código y la unidad
+    if (!desc) for (let k = col.cods.at(-1) + 1; k < col.ud; k++) if (celda(k)) { desc = celda(k); break; }
+    const udBruta = celda(col.ud);
+    const ud = normUd(udBruta);
+    const tipo = celda(col.tipo).toLowerCase();
+    if (/^(sub)?total/i.test(desc) || /^(sub)?total/i.test(codigo)) continue;
+    if (!desc && codigo && !udBruta) { codPendiente = codigo; continue; }
+    if (!desc) continue;
+    const esCapitulo = /cap[ií]t/i.test(tipo) || (!udBruta && (codigo || /^cap[ií]t?ol/i.test(codigo)));
+    if (esCapitulo) {
+      const nivel = /^cap[ií]t?ol/i.test(codigo) ? 1 : (codigo.match(/\./g) || []).length + 1;
+      if (nivel === 1 || !capitulo) capitulo = desc;
+      if (codigo) capitulos.set(codigo, desc);
+      codPendiente = '';
+      continue;
+    }
+    if (!udBruta) {
+      // fila de texto largo de la partida anterior (o de cierre): se guarda como descripción
+      if (ultima && !codigo && desc !== ultima.codigo && desc.length > ultima.resumen.length / 2) ultima.texto ||= desc;
+      continue;
+    }
+    if (!codigo) codigo = codPendiente;
+    codPendiente = '';
+    if (!ud || IGNORAR_UD.has(udBruta.toLowerCase())) { ultima = null; continue; }
+    // capítulo principal por el primer número del código, si lo conocemos
+    const raiz = codigo.split('.')[0];
+    const cap = capitulos.get(raiz) || capitulo || 'Sin capítulo';
+    ultima = {
+      codigo: codigo || `${nombreHoja}-${out.length + 1}`, ud, resumen: desc.replace(/\s+/g, ' '), texto: celda(col.texto),
+      capitulo: cap, hoja: nombreHoja, clase: 'Partida', cantidad: numero(f[col.cant])
+    };
+    out.push(ultima);
+  }
+  return out;
+}
+
 export function leerHoja(buffer) {
   const wb = XLSX.read(buffer, { type: 'array' });
-  const filas = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
-  if (!filas.length) return [];
-  const cab = filas[0].map((h) => String(h).toLowerCase());
-  const col = (...nombres) => cab.findIndex((h) => nombres.some((n) => h.includes(n)));
-  let ic = col('código', 'codigo', 'cod'), iu = col('ud', 'unidad', 'uds'), ir = col('resumen', 'descrip', 'nombre', 'concepto'), ik = col('capítulo', 'capitulo');
-  let inicio = 1;
-  if (ic < 0 && iu < 0 && ir < 0) { ic = 0; iu = 1; ir = 2; inicio = 0; }
   const out = [];
-  let capActual = 'Sin capítulo';
-  for (const f of filas.slice(inicio)) {
-    const resumen = String(f[ir] ?? '').trim();
-    const ud = normUd(f[iu]);
-    if (!resumen) continue;
-    if (!ud) { capActual = resumen; continue; } // fila sin unidad = título de capítulo
-    out.push({ codigo: String(f[ic] ?? '').trim(), ud, resumen, texto: '', capitulo: ik >= 0 ? String(f[ik]).trim() || capActual : capActual, clase: 'Partida' });
+  const vistos = new Set();
+  for (const n of wb.SheetNames) {
+    const filas = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' });
+    for (const r of leerUnaHoja(filas, n)) {
+      // los códigos se repiten entre hojas: los distinguimos con el nombre de la hoja
+      let k = r.codigo;
+      if (vistos.has(k)) k = `${n.slice(0, 4)}·${r.codigo}`;
+      vistos.add(k);
+      out.push({ ...r, codigo: k });
+    }
   }
   return out;
 }

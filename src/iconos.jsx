@@ -11,7 +11,10 @@ const P = {
   zona: 'M4 5 19 4l1 15-14 1zM8 9h4M8 13h8',
   forjado: 'M2 9h20v5H2zM5 14v6M19 14v6',
   detectar: 'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M7 12h10M12 7v10',
-  subir: 'M12 16V4M7 9l5-5 5 5M4 20h16'
+  subir: 'M12 16V4M7 9l5-5 5 5M4 20h16',
+  pilar: 'M8 3h8v18H8zM8 7h8M8 17h8',
+  barandilla: 'M3 8h18M5 8v12M12 8v12M19 8v12M3 20h18',
+  escalera: 'M3 21h5v-4h4v-4h4V9h5'
 };
 export function Icono({ n }) {
   return (

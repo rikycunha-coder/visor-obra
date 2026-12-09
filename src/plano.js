@@ -24,14 +24,30 @@ export async function renderizarPagina(pdf, n = 1) {
   // PNG conserva las líneas finas del plano; si pesa mucho pasamos a JPEG de alta calidad
   let src = c.toDataURL('image/png');
   if (src.length > 6e6) src = c.toDataURL('image/jpeg', 0.9);
-  return { src, w: c.width, h: c.height };
+  // ¿Pone la escala en el cajetín? (p. ej. «A3 1:50»). Se usa como propuesta de calibración.
+  let escalaTexto = null;
+  try {
+    const t = await page.getTextContent();
+    const todo = t.items.map((i) => i.str).join(' ');
+    const m = todo.match(/\b1\s*[:/]\s*(20|25|50|75|100|125|150|200|250|500)\b/);
+    if (m) escalaTexto = Number(m[1]);
+  } catch { /* sin texto: se calibra a mano */ }
+  // metros de papel por píxel: sirve para calibrar con la escala del plano (1:50…) sin cotas
+  return { src, w: c.width, h: c.height, papelPorPx: 0.0254 / 72 / k, escalaTexto };
 }
 
-export async function cargarPlano(file) {
+// elegirPagina(n) -> número de página (o null para cancelar) cuando el PDF tiene varias
+export async function cargarPlano(file, elegirPagina) {
   if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
     const pdf = await paginasPdf(file);
-    const r = await renderizarPagina(pdf, 1);
-    return { ...r, nombreArchivo: file.name, paginas: pdf.numPages };
+    let n = 1;
+    if (pdf.numPages > 1 && elegirPagina) {
+      n = await elegirPagina(pdf.numPages);
+      if (!n) return null;
+      n = Math.max(1, Math.min(pdf.numPages, Math.round(n)));
+    }
+    const r = await renderizarPagina(pdf, n);
+    return { ...r, nombreArchivo: `${file.name}${pdf.numPages > 1 ? ` (pág. ${n})` : ''}`, paginas: pdf.numPages, pagina: n };
   }
   if (/\.(dwg|dxf|ifc)$/i.test(file.name)) {
     throw new Error('Los archivos DWG, DXF e IFC todavía no se pueden abrir aquí. Saca un PDF desde AutoCAD con «Trazar» → «DWG to PDF» y súbelo.');

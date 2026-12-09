@@ -3,7 +3,8 @@ import { produce } from 'immer';
 import EditorPlano from './EditorPlano.jsx';
 import Visor3D from './Visor3D.jsx';
 import { PanelCapas, PanelRal, PanelMateriales, PanelSuperficie, EditorMaterial, ImportarPresupuesto, crearArrastre, RAL_MAP } from './Paneles.jsx';
-import { nuevaObra, nuevoHueco, TIPOS_MURO, TIPOS_ZONA, CAPITULOS, nombreElemento, medidas, etiquetaTipo, largoMuro } from './modelo.js';
+import { nuevaObra, nuevaPlanta, nuevoHueco, TIPOS_MURO, TIPOS_ZONA, CAPITULOS, nombreElemento, medidas, etiquetaTipo, largoMuro } from './modelo.js';
+import { plantaActiva, partirMuro, cambiarLargo } from './modelo.js';
 import { cargarLocal, guardarLocal, exportarObra, leerArchivoObra, pedirPersistencia } from './almacen.js';
 import { cargarPlano } from './plano.js';
 import { detectarMuros } from './deteccion.js';
@@ -14,10 +15,14 @@ import { Icono } from './iconos.jsx';
 const HERRAMIENTAS = [
   { id: 'mover', nombre: 'Mover y elegir' },
   { id: 'calibrar', nombre: 'Calibrar' },
+  { id: 'referencia', nombre: 'Punto común' },
   { id: 'muro', nombre: 'Muro' },
   { id: 'hueco', nombre: 'Hueco' },
   { id: 'zona', nombre: 'Zona' },
-  { id: 'forjado', nombre: 'Forjado' }
+  { id: 'forjado', nombre: 'Forjado' },
+  { id: 'pilar', nombre: 'Pilar' },
+  { id: 'escalera', nombre: 'Escalera' },
+  { id: 'barandilla', nombre: 'Barandilla' }
 ];
 
 export default function App() {
@@ -25,7 +30,7 @@ export default function App() {
   const historial = useRef({ atras: [], adelante: [] });
   const [vista, setVista] = useState('plano');
   const [herramienta, setHerramienta] = useState('mover');
-  const [opciones, setOpciones] = useState({ tipoMuro: 'cerramiento', tipoZona: 'pavimento', tipoHueco: 'ventana', altura: 2.7, orto: true });
+  const [opciones, setOpciones] = useState({ tipoMuro: 'cerramiento', tipoZona: 'pavimento', tipoHueco: 'ventana', altura: 2.7, orto: true, pilarAncho: 0.3, pilarFondo: 0.3, escaleraAncho: 1.0, barandillaAlto: 1.0 });
   const [seleccion, setSeleccion] = useState(null);
   const [capas, setCapas] = useState({ capitulos: {}, fases: {}, aislar: null, corte: null, explosion: false });
   const [pestana, setPestana] = useState('capas');
@@ -37,6 +42,7 @@ export default function App() {
   const [editorMat, setEditorMat] = useState(undefined);
   const [importando, setImportando] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [verPlantas, setVerPlantas] = useState(false);
   const [ocupado, setOcupado] = useState('');
   const cadenaRef = useRef(null);
   const [cadena, setCadena] = useState(null);
@@ -56,10 +62,11 @@ export default function App() {
     return () => clearTimeout(t);
   }, [obra]);
 
-  const actualizar = useCallback((fn) => {
+  // sinHistorial: para los arrastres (muro, hueco…): solo el primer paso guarda el «deshacer»
+  const actualizar = useCallback((fn, sinHistorial = false) => {
     setObraEstado((prev) => {
       const sig = produce(prev, fn);
-      if (sig !== prev) {
+      if (sig !== prev && !sinHistorial) {
         historial.current.atras.push(prev);
         if (historial.current.atras.length > 60) historial.current.atras.shift();
         historial.current.adelante = [];
@@ -98,7 +105,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', f);
   });
 
-  const planta = obra?.plantas[0];
+  const planta = obra ? plantaActiva(obra) : null;
   useEffect(() => { if (planta) setOpciones((o) => ({ ...o, altura: planta.altura })); }, [planta?.altura]); // eslint-disable-line
 
   if (!obra) return <div className="cargando">Abriendo la obra guardada…</div>;
@@ -108,15 +115,24 @@ export default function App() {
     if (!file) return;
     setOcupado('Preparando el plano…');
     try {
-      const plano = await cargarPlano(file);
+      const plano = await cargarPlano(file, async (total) => {
+        setOcupado('');
+        const r = await pedir({ titulo: `El PDF tiene ${total} páginas`, texto: `¿En qué página está el plano de «${planta.nombre}»?`, campos: [{ id: 'n', etiqueta: `Página (1 a ${total})`, tipo: 'numero', valor: 1 }], ok: 'Usar esta página' });
+        setOcupado('Preparando el plano…');
+        return r?.n;
+      });
+      if (!plano) return;
       const habia = planta.plano;
       actualizar((o) => {
-        const p = o.plantas[0];
-        p.plano = { src: plano.src, w: plano.w, h: plano.h, nombreArchivo: plano.nombreArchivo };
+        const p = plantaActiva(o);
+        p.plano = { src: plano.src, w: plano.w, h: plano.h, nombreArchivo: plano.nombreArchivo, papelPorPx: plano.papelPorPx || null, escalaTexto: plano.escalaTexto || null };
         if (!habia) { p.escala = null; p.calibracion = null; p.elementos = []; }
+        // Si el cajetín dice la escala (1:50…), calibramos con ella; luego se puede comprobar con una cota
+        if (!habia && plano.papelPorPx && plano.escalaTexto) { p.escala = plano.papelPorPx * plano.escalaTexto; p.calibracion = { porEscala: plano.escalaTexto }; }
       });
       setHerramienta('calibrar');
-      avisar(plano.paginas > 1 ? `El PDF tiene ${plano.paginas} páginas: he usado la primera. Ahora calibra la escala.` : 'Plano cargado. Ahora calibra la escala: marca dos puntos de una cota conocida.');
+      if (!habia && plano.papelPorPx && plano.escalaTexto) avisar(`He leído «1:${plano.escalaTexto}» en el plano y ya está calibrado. Compruébalo marcando una medida que conozcas (una puerta, un pilar).`);
+      else avisar(habia && planta.escala ? 'Plano cambiado. Revisa la escala con «Calibrar» si el nuevo plano tiene otro tamaño.' : 'Plano cargado. Calibra la escala: marca dos puntos de una medida conocida, o elige la escala del plano (1:50, 1:100) en el panel.');
     } catch (e) {
       avisar(e.message, 'error');
     } finally { setOcupado(''); }
@@ -143,17 +159,21 @@ export default function App() {
     if (!planta.escala) { avisar('Primero calibra la escala.'); return; }
     setOcupado('Buscando muros en el plano…');
     try {
-      const r = await detectarMuros(planta.plano.src, planta.escala);
+      // Solo se busca en la parte del plano que se ve en pantalla: así el cajetín, el marco o los
+      // detalles de otras láminas no salen como muros. Con zoom se elige qué zona leer.
+      const v = window.__vistaPlano?.current;
+      const zona = v?.w ? [-v.x / v.s, -v.y / v.s, (v.w - v.x) / v.s, (v.h - v.y) / v.s] : null;
+      const r = await detectarMuros(planta.plano.src, planta.escala, { zona });
       setPropuestas(r.map((w) => ({ ...w, descartada: false })));
       setHerramienta('mover'); setSeleccion(null);
-      avisar(r.length ? `He encontrado ${r.length} posibles muros (en naranja). Revísalos antes de aceptarlos.` : 'No he encontrado muros rellenos en este plano. Trázalos a mano con la herramienta «Muro».');
+      avisar(r.length ? `He encontrado ${r.length} posibles muros (en naranja) en la parte del plano que se ve. Toca los que sobren para descartarlos y luego acepta.` : 'No he encontrado muros en la zona que se ve. Acerca el zoom a la planta o trázalos a mano con «Muro».');
     } catch (e) { avisar('La detección ha fallado: ' + e.message, 'error'); }
     finally { setOcupado(''); }
   };
   const aceptarPropuestas = () => {
     const ok = propuestas.filter((w) => !w.descartada);
     actualizar((o) => {
-      const p = o.plantas[0];
+      const p = plantaActiva(o);
       for (const w of ok) {
         const tipo = w.espesor >= 0.2 ? TIPOS_MURO[0] : TIPOS_MURO[1];
         const m = nuevoMuroDe(w, tipo, p.altura);
@@ -174,7 +194,7 @@ export default function App() {
   const borrarSeleccion = () => {
     if (!seleccion) return;
     actualizar((o) => {
-      const p = o.plantas[0];
+      const p = plantaActiva(o);
       p.elementos = p.elementos.filter((e) => e.id !== seleccion.elId && e.muroId !== seleccion.elId);
     });
     setSeleccion(null);
@@ -184,7 +204,7 @@ export default function App() {
   const aplicar = (surf, item) => {
     if (!surf) return false;
     actualizar((o) => {
-      const el = o.plantas[0].elementos.find((e) => e.id === surf.elId);
+      const el = o.plantas.flatMap((p) => p.elementos).find((e) => e.id === surf.elId);
       if (!el) return;
       if (item.tipo === 'material' && el.tipo === 'hueco') { el.caras.marco = { tipo: 'material', id: item.id }; return; }
       el.caras[surf.cara] = item.tipo === 'ral' ? { tipo: 'ral', ral: item.ral } : { tipo: 'material', id: item.id };
@@ -207,11 +227,18 @@ export default function App() {
     }
   );
   const tocar3D = (surf) => {
+    // si se toca algo de otra planta, esa pasa a ser la planta activa
+    const otra = surf && obra.plantas.find((p) => p.elementos.some((e) => e.id === surf.elId));
+    if (otra && otra.id !== planta.id) cambiarPlanta(otra.id);
     if (pincel && surf) { aplicar(surf, pincel); return; }
     setSeleccion(surf);
     if (surf) setPestana('superficie');
   };
 
+  function cambiarPlanta(id) {
+    cadenaRef.current = null; setCadena(null); setPropuestas([]);
+    setObraEstado((prev) => ({ ...prev, plantaActiva: id }));
+  }
   const nSel = seleccion && planta.elementos.find((e) => e.id === seleccion.elId);
   const hayPlano = !!planta.plano;
 
@@ -222,7 +249,7 @@ export default function App() {
         <button className="btn-icono" onClick={() => setMenu(!menu)} aria-label="Menú de la obra"><Icono n="menu" /></button>
         <div className="titulo-obra">
           <b>{obra.nombre}</b>
-          <span>{planta.nombre}{planta.escala ? ` · escala calibrada` : ''}</span>
+          <button className="selector-planta" onClick={() => setVerPlantas(true)}>{planta.nombre} ▾ <small>{obra.plantas.length > 1 ? `${obra.plantas.length} plantas` : 'Añadir plantas'}</small></button>
         </div>
         <div className="segmentado" role="tablist">
           <button role="tab" aria-selected={vista === 'plano'} className={vista === 'plano' ? 'on' : ''} onClick={() => setVista('plano')}><Icono n="plano" /> Plano</button>
@@ -244,7 +271,7 @@ export default function App() {
                 { id: 'planta', etiqueta: 'Nombre de la planta', valor: planta.nombre },
                 { id: 'altura', etiqueta: 'Altura libre de la planta (m)', tipo: 'numero', valor: planta.altura }
               ], ok: 'Guardar' });
-              if (r) actualizar((o) => { o.nombre = r.nombre || o.nombre; o.plantas[0].nombre = r.planta || o.plantas[0].nombre; if (r.altura > 0) o.plantas[0].altura = r.altura; });
+              if (r) actualizar((o) => { o.nombre = r.nombre || o.nombre; plantaActiva(o).nombre = r.planta || plantaActiva(o).nombre; if (r.altura > 0) plantaActiva(o).altura = r.altura; });
             }}>Nombre y altura de planta</button>
             <button className="btn ancho" onClick={() => { setMenu(false); entradaPlano.current.click(); }}>{hayPlano ? 'Cambiar el plano (se mantiene lo trazado)' : 'Subir plano'}</button>
             <h3>Archivo de la obra</h3>
@@ -273,7 +300,7 @@ export default function App() {
       {!hayPlano && vista === 'plano' && (
         <main className="inicio">
           <div className="inicio-caja">
-            <h1>Sube el plano de la planta</h1>
+            <h1>Sube el plano de «{planta.nombre}»</h1>
             <p>PDF o imagen (JPG, PNG). Si lo tienes en DWG, sácalo a PDF desde AutoCAD con «Trazar → DWG to PDF».</p>
             <button className="btn primario enorme" onClick={() => entradaPlano.current.click()}><Icono n="subir" /> Elegir plano</button>
             <div className="fila-botones centro">
@@ -313,7 +340,7 @@ export default function App() {
             ) : nSel ? (
               <Propiedades el={nSel} planta={planta} obra={obra} actualizar={actualizar} borrar={borrarSeleccion} cerrar={() => setSeleccion(null)} />
             ) : (
-              <OpcionesHerramienta herramienta={herramienta} opciones={opciones} setOpciones={setOpciones} planta={planta} obra={obra} />
+              <OpcionesHerramienta herramienta={herramienta} opciones={opciones} setOpciones={setOpciones} planta={planta} obra={obra} actualizar={actualizar} avisar={avisar} />
             )}
           </aside>
         </main>
@@ -354,7 +381,7 @@ export default function App() {
             if (!r) return;
             actualizar((o) => {
               o.materiales = o.materiales.filter((m) => m.id !== id);
-              for (const e of o.plantas[0].elementos) for (const k in e.caras) if (e.caras[k]?.id === id) e.caras[k] = null;
+              for (const e of plantaActiva(o).elementos) for (const k in e.caras) if (e.caras[k]?.id === id) e.caras[k] = null;
             });
             setEditorMat(undefined);
           }} />
@@ -363,6 +390,8 @@ export default function App() {
         <ImportarPresupuesto cerrar={() => setImportando(false)} yaImportados={new Set(obra.materiales.map((m) => m.codigoPartida).filter(Boolean))}
           importar={(mats) => { actualizar((o) => { o.materiales.push(...mats); }); setImportando(false); avisar(`${mats.length} materiales añadidos a la paleta.`); }} />
       )}
+      {verPlantas && <PanelPlantas obra={obra} planta={planta} actualizar={actualizar} cambiarPlanta={cambiarPlanta} pedir={pedir} cerrar={() => setVerPlantas(false)}
+        alCrear={(id) => { cambiarPlanta(id); setVista('plano'); setSeleccion(null); }} />}
       {dialogo && <Dialogo d={dialogo} cerrar={(v) => { dialogo.res(v); setDialogo(null); }} />}
       {ocupado && <div className="ocupado"><div className="spinner" />{ocupado}</div>}
       {aviso && <div key={aviso.t} className={'aviso ' + aviso.tipo} onClick={() => setAviso(null)}>{aviso.texto}</div>}
@@ -377,6 +406,75 @@ function nuevoMuroDe(w, tipo, altura) {
   };
 }
 
+// ---------- Plantas de la obra ----------
+function PanelPlantas({ obra, planta, actualizar, cambiarPlanta, pedir, cerrar, alCrear }) {
+  const ordenadas = [...obra.plantas].sort((a, b) => b.cota - a.cota);
+  const datos = async (pl) => {
+    const arriba = [...obra.plantas].sort((a, b) => b.cota - a.cota)[0];
+    return pedir({ titulo: pl ? `Datos de ${pl.nombre}` : 'Nueva planta', campos: [
+      { id: 'nombre', etiqueta: 'Nombre (Soterrani, Planta 1, Coberta…)', valor: pl?.nombre ?? `Planta ${obra.plantas.length}` },
+      { id: 'cota', etiqueta: 'Cota del suelo respecto a planta baja (m)', tipo: 'numero', valor: pl?.cota ?? Math.round((arriba.cota + arriba.altura + 0.3) * 100) / 100 },
+      { id: 'altura', etiqueta: 'Altura libre (m)', tipo: 'numero', valor: pl?.altura ?? arriba.altura }
+    ], ok: pl ? 'Guardar' : 'Crear planta' });
+  };
+  const nueva = async (copiar) => {
+    const r = await datos(null);
+    if (!r) return;
+    const p = nuevaPlanta(r.nombre || 'Planta');
+    p.cota = Number.isFinite(r.cota) ? r.cota : 0;
+    p.altura = r.altura > 0 ? r.altura : 2.7;
+    if (copiar) {
+      // misma escala, plano y muros/huecos de la planta actual (sin acabados) para ajustar lo que cambie
+      p.plano = planta.plano; p.escala = planta.escala; p.calibracion = planta.calibracion; p.origen = planta.origen;
+      const ids = new Map();
+      for (const e of planta.elementos) if (e.tipo === 'muro') ids.set(e.id, 'm' + Math.random().toString(36).slice(2, 10));
+      p.elementos = planta.elementos.filter((e) => e.tipo === 'muro' || e.tipo === 'hueco').map((e) => {
+        const c = JSON.parse(JSON.stringify(e));
+        c.id = e.tipo === 'muro' ? ids.get(e.id) : 'h' + Math.random().toString(36).slice(2, 10);
+        if (e.tipo === 'hueco') c.muroId = ids.get(e.muroId);
+        if (e.tipo === 'muro') c.altura = p.altura;
+        for (const k in c.caras) c.caras[k] = null;
+        return c;
+      });
+    }
+    actualizar((o) => { o.plantas.push(p); });
+    alCrear(p.id);
+    cerrar();
+  };
+  return (
+    <div className="modal-fondo" onClick={cerrar}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <h2>Plantas de la obra</h2>
+        <p className="ayuda">De arriba abajo. Toca una para trabajar en ella. Cada planta tiene su plano y su escala.</p>
+        {ordenadas.map((pl) => (
+          <div key={pl.id} className={'fila-planta' + (pl.id === planta.id ? ' activa' : '')}>
+            <button className="nombre" onClick={() => { cambiarPlanta(pl.id); cerrar(); }}>
+              <b>{pl.nombre}</b>
+              <span>cota {fmt(pl.cota)} m · altura {fmt(pl.altura)} m · {pl.elementos.length} elementos{pl.plano ? '' : ' · sin plano'}</span>
+            </button>
+            <button className="btn peq" onClick={async () => {
+              const r = await datos(pl);
+              if (r) actualizar((o) => { const x = o.plantas.find((q) => q.id === pl.id); x.nombre = r.nombre || x.nombre; if (Number.isFinite(r.cota)) x.cota = r.cota; if (r.altura > 0) x.altura = r.altura; });
+            }}>Datos</button>
+            {obra.plantas.length > 1 && <button className="btn peq peligro" onClick={async () => {
+              const ok = await pedir({ titulo: `¿Borrar ${pl.nombre}?`, texto: 'Se borrará su plano y todo lo trazado en ella. Se puede deshacer.', ok: 'Borrar planta', peligro: true });
+              if (!ok) return;
+              const resto = obra.plantas.find((q) => q.id !== pl.id);
+              actualizar((o) => { o.plantas = o.plantas.filter((q) => q.id !== pl.id); });
+              cambiarPlanta(resto.id);
+            }}>Borrar</button>}
+          </div>
+        ))}
+        <div className="fila-botones">
+          <button className="btn primario" onClick={() => nueva(false)}>Añadir planta con su plano</button>
+          <button className="btn" disabled={!planta.escala} onClick={() => nueva(true)}>Añadir copiando muros de «{planta.nombre}»</button>
+        </div>
+        <div className="pie-modal"><span className="hueco" /><button className="btn" onClick={cerrar}>Cerrar</button></div>
+      </div>
+    </div>
+  );
+}
+
 // ---------- Barra de ayuda bajo el plano ----------
 function BarraAyuda({ herramienta, cadena, planta, cadenaRef, setCadena }) {
   let texto = '';
@@ -384,28 +482,46 @@ function BarraAyuda({ herramienta, cadena, planta, cadenaRef, setCadena }) {
   if (herramienta === 'mover') texto = 'Toca un elemento para verlo y cambiarlo. Arrastra para moverte por el plano; pellizca con dos dedos para hacer zoom.';
   if (herramienta === 'calibrar') texto = planta.escala ? `Escala actual: 1 m = ${fmt(1 / planta.escala, 0)} píxeles. Para recalibrar, marca otros dos puntos.` : 'Marca los dos extremos de una cota que conozcas (cuanto más larga, mejor) y escribe su medida real.';
   if (herramienta === 'muro') texto = n ? 'Toca el siguiente punto. Toca el primero para cerrar, o pulsa «Terminar».' : 'Toca donde empieza el muro. El dedo se ve en la lupa; al levantarlo se coloca el punto.';
+  if (herramienta === 'referencia') texto = 'Toca un punto que esté en el mismo sitio en todas las plantas (esquina del núcleo de escalera, un pilar). Sirve para alinear las plantas en 3D.';
   if (herramienta === 'hueco') texto = 'Toca encima de un muro para poner una ventana o una puerta.';
+  if (herramienta === 'pilar') texto = 'Toca donde va el centro del pilar. Luego puedes cambiar sus medidas o arrastrarlo.';
+  if (herramienta === 'escalera') texto = n ? 'Toca donde termina el tramo (desembarco).' : 'Toca donde arranca la escalera (primer peldaño).';
+  if (herramienta === 'barandilla') texto = n ? 'Toca el siguiente punto y pulsa «Terminar» al acabar.' : 'Toca donde empieza la barandilla.';
   if (herramienta === 'zona' || herramienta === 'forjado') texto = n < 3 ? `Toca las esquinas del ${herramienta === 'zona' ? 'recinto' : 'forjado'} una a una (${n} de al menos 3).` : 'Sigue tocando esquinas o toca la primera para cerrar.';
   return (
     <div className="barra-ayuda">
       <span>{texto}</span>
       {cadena && herramienta === 'muro' && <button className="btn primario" onClick={() => { cadenaRef.current = null; setCadena(null); }}>Terminar muro</button>}
-      {cadena && herramienta !== 'muro' && n >= 3 && <button className="btn primario" onClick={() => cadenaRef.cerrar?.()}>Cerrar contorno</button>}
+      {cadena && herramienta === 'barandilla' && n >= 2 && <button className="btn primario" onClick={() => cadenaRef.cerrar?.()}>Terminar barandilla</button>}
+      {cadena && (herramienta === 'zona' || herramienta === 'forjado') && n >= 3 && <button className="btn primario" onClick={() => cadenaRef.cerrar?.()}>Cerrar contorno</button>}
       {cadena && <button className="btn" onClick={() => { cadenaRef.current = null; setCadena(null); }}>Cancelar</button>}
     </div>
   );
 }
 
 // ---------- Opciones de la herramienta activa ----------
-function OpcionesHerramienta({ herramienta, opciones, setOpciones, planta }) {
+function OpcionesHerramienta({ herramienta, opciones, setOpciones, planta, actualizar, avisar }) {
   const set = (k, v) => setOpciones({ ...opciones, [k]: v });
   return (
     <div className="panel-cuerpo">
       <h2>{HERRAMIENTAS.find((h) => h.id === herramienta)?.nombre}</h2>
       {herramienta === 'mover' && <p>Elige una herramienta a la izquierda para trazar, o toca algo del plano para cambiarlo.</p>}
+      {herramienta === 'referencia' && <p>Marca el mismo punto en cada planta para que las plantas queden una encima de otra en la maqueta. Si todos los planos salen del mismo archivo y con el mismo encuadre, no hace falta.</p>}
       {herramienta === 'calibrar' && <>
         <p>La escala convierte el dibujo en metros reales. Todas las medidas y m² salen de aquí.</p>
-        <p className="dato">{planta.escala ? <>Calibrado: <b>{fmt(planta.calibracion.distancia)} m</b> de referencia</> : 'Sin calibrar'}</p>
+        <p className="dato">{!planta.escala ? 'Sin calibrar' : planta.calibracion?.porEscala ? <>Calibrado con la escala <b>1:{planta.calibracion.porEscala}</b></> : <>Calibrado: <b>{fmt(planta.calibracion?.distancia)} m</b> de referencia</>}</p>
+        {planta.plano?.papelPorPx ? <>
+          <h3>O usa la escala del plano</h3>
+          <p className="ayuda">Vale si el PDF se sacó «a escala» (sin «ajustar a página»).{planta.plano.escalaTexto ? ` En el cajetín pone 1:${planta.plano.escalaTexto}.` : ''}</p>
+          <div className="fila-botones">
+            {[50, 100, 20, 200].map((n) => (
+              <button key={n} className={'btn' + (planta.calibracion?.porEscala === n ? ' primario' : '')} onClick={() => {
+                actualizar((o) => { const p = plantaActiva(o); p.escala = p.plano.papelPorPx * n; p.calibracion = { porEscala: n }; });
+                avisar(`Escala 1:${n} aplicada. Comprueba una medida conocida para estar seguro.`);
+              }}>1:{n}</button>
+            ))}
+          </div>
+        </> : <p className="ayuda">Si el plano es un PDF, vuelve a subirlo para poder elegir la escala 1:50 o 1:100 directamente.</p>}
       </>}
       {herramienta === 'muro' && <>
         <h3>Tipo de muro</h3>
@@ -430,13 +546,36 @@ function OpcionesHerramienta({ herramienta, opciones, setOpciones, planta }) {
         <p className="ayuda">Traza el contorno interior del recinto. La superficie se calcula sola.</p>
       </>}
       {herramienta === 'forjado' && <p>Traza el contorno exterior del forjado. Canto por defecto: 30 cm.</p>}
+      {herramienta === 'pilar' && <>
+        <div className="fila-campos">
+          <NumCampo etiqueta="Ancho (cm)" valor={Math.round(opciones.pilarAncho * 100)} cambiar={(v) => set('pilarAncho', Math.max(5, v) / 100)} />
+          <NumCampo etiqueta="Fondo (cm)" valor={Math.round(opciones.pilarFondo * 100)} cambiar={(v) => set('pilarFondo', Math.max(5, v) / 100)} />
+        </div>
+        <p className="ayuda">Va de suelo a techo de la planta. Se cuenta por unidades y por m² de sus caras (para pintura o revestimiento).</p>
+      </>}
+      {herramienta === 'escalera' && <>
+        <NumCampo etiqueta="Ancho del tramo (m)" valor={opciones.escaleraAncho} cambiar={(v) => set('escaleraAncho', Math.max(0.5, v))} />
+        <p className="ayuda">Marca el arranque y el final del tramo. Los peldaños salen de la altura de la planta (unos 17,5 cm cada uno).</p>
+      </>}
+      {herramienta === 'barandilla' && <>
+        <NumCampo etiqueta="Altura (m)" valor={opciones.barandillaAlto} cambiar={(v) => set('barandillaAlto', Math.max(0.3, v))} />
+        <p className="ayuda">Se mide en metros lineales.</p>
+      </>}
     </div>
   );
 }
 
+// Recuento de carpinterías por código (FE-01, PT-03…) en toda la planta
+function ResumenCodigos({ planta }) {
+  const r = new Map();
+  for (const h of planta.elementos) if (h.tipo === 'hueco' && h.codigo) r.set(h.codigo, (r.get(h.codigo) || 0) + 1);
+  if (!r.size) return null;
+  return <p className="ayuda">En esta planta: {[...r.entries()].sort().map(([k, n]) => `${k} × ${n}`).join(' · ')}</p>;
+}
+
 // ---------- Propiedades del elemento seleccionado ----------
 function Propiedades({ el, planta, obra, actualizar, borrar, cerrar }) {
-  const cambia = (k, v) => actualizar((o) => { const e = o.plantas[0].elementos.find((x) => x.id === el.id); if (e) e[k] = v; });
+  const cambia = (k, v) => actualizar((o) => { const e = plantaActiva(o).elementos.find((x) => x.id === el.id); if (e) e[k] = v; });
   const m = medidas(el, planta);
   const muro = el.tipo === 'hueco' && planta.elementos.find((e) => e.id === el.muroId);
   const L = muro ? largoMuro(muro, planta.escala) : 0;
@@ -447,9 +586,14 @@ function Propiedades({ el, planta, obra, actualizar, borrar, cerrar }) {
       <label className="campo"><span>Nombre</span><input value={el.nombre} placeholder={nombreElemento(el, planta)} onChange={(e) => cambia('nombre', e.target.value)} /></label>
       {el.tipo === 'muro' && <>
         <div className="fila-botones">
-          {TIPOS_MURO.map((t) => <button key={t.id} className={'btn peq' + (el.tipoMuro === t.id ? ' on' : '')} onClick={() => actualizar((o) => { const e = o.plantas[0].elementos.find((x) => x.id === el.id); e.tipoMuro = t.id; e.capitulo = t.capitulo; })}>{t.nombre}</button>)}
+          {TIPOS_MURO.map((t) => <button key={t.id} className={'btn peq' + (el.tipoMuro === t.id ? ' on' : '')} onClick={() => actualizar((o) => { const e = plantaActiva(o).elementos.find((x) => x.id === el.id); e.tipoMuro = t.id; e.capitulo = t.capitulo; })}>{t.nombre}</button>)}
         </div>
-        <dl><dt>Largo (a eje)</dt><dd>{fm(m.largo)}</dd><dt>Superficie por cara</dt><dd className="grande">{fm2(m.superficie)}</dd></dl>
+        <dl><dt>Superficie por cara</dt><dd className="grande">{fm2(m.superficie)}</dd></dl>
+        <p className="ayuda">Arrastra los círculos amarillos para estirarlo o girarlo, o arrastra el muro para moverlo en paralelo. Los muros que se tocan le siguen.</p>
+        <div className="fila-campos">
+          <NumCampo etiqueta="Largo a eje (m)" valor={Math.round(m.largo * 100) / 100} cambiar={(v) => actualizar((o) => cambiarLargo(plantaActiva(o), el.id, v))} />
+          <button className="btn" onClick={() => actualizar((o) => { const p = plantaActiva(o); const w = p.elementos.find((x) => x.id === el.id); partirMuro(p, el.id, [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2]); })}>Partir en dos</button>
+        </div>
         <div className="fila-campos">
           <NumCampo etiqueta="Espesor (cm)" valor={Math.round(el.espesor * 100)} cambiar={(v) => cambia('espesor', Math.max(1, v) / 100)} />
           <NumCampo etiqueta="Altura (m)" valor={el.altura} cambiar={(v) => cambia('altura', Math.max(0.1, v))} />
@@ -467,14 +611,39 @@ function Propiedades({ el, planta, obra, actualizar, borrar, cerrar }) {
           <NumCampo etiqueta="Alféizar (m)" valor={el.alfeizar} cambiar={(v) => cambia('alfeizar', Math.max(0, v))} />
           <NumCampo etiqueta="Desde el inicio del muro (m)" valor={el.t0} cambiar={(v) => cambia('t0', Math.max(0, Math.min(L - el.ancho, v)))} />
         </div>
+        <div className="fila-campos">
+          <label className="campo"><span>Código de carpintería</span><input value={el.codigo || ''} placeholder={el.clase === 'puerta' ? 'PT-01' : 'FE-01'} onChange={(e) => cambia('codigo', e.target.value.toUpperCase())} /></label>
+          {el.clase !== 'puerta' && <button className={'btn' + (el.persiana ? ' on' : '')} onClick={() => actualizar((o) => { const h = plantaActiva(o).elementos.find((x) => x.id === el.id); h.persiana = !h.persiana; if (h.persiana) h.caras.persiana = h.caras.persiana ?? null; else delete h.caras.persiana; })}>{el.persiana ? 'Con persiana' : 'Sin persiana'}</button>}
+        </div>
+        <ResumenCodigos planta={planta} />
         <dl><dt>Superficie del hueco</dt><dd>{fm2(m.superficie)}</dd><dt>Muro</dt><dd>{muro ? nombreElemento(muro, planta) + ` (${fm(L)})` : '—'}</dd></dl>
       </>}
       {el.tipo === 'zona' && <>
         <div className="fila-botones">
-          {TIPOS_ZONA.map((t) => <button key={t.id} className={'btn peq' + (el.tipoZona === t.id ? ' on' : '')} onClick={() => actualizar((o) => { const e = o.plantas[0].elementos.find((x) => x.id === el.id); e.tipoZona = t.id; e.capitulo = t.capitulo; e.cota = t.id === 'falso_techo' ? Math.min(2.6, planta.altura - 0.1) : 0; })}>{t.nombre}</button>)}
+          {TIPOS_ZONA.map((t) => <button key={t.id} className={'btn peq' + (el.tipoZona === t.id ? ' on' : '')} onClick={() => actualizar((o) => { const e = plantaActiva(o).elementos.find((x) => x.id === el.id); e.tipoZona = t.id; e.capitulo = t.capitulo; e.cota = t.id === 'falso_techo' ? Math.min(2.6, planta.altura - 0.1) : 0; })}>{t.nombre}</button>)}
         </div>
         <dl><dt>Superficie</dt><dd className="grande">{fm2(m.superficie)}</dd><dt>Perímetro</dt><dd>{fm(perimetro(el.puntos) * planta.escala)}</dd></dl>
+        {el.tipoZona === 'pavimento' && <button className={'btn ancho' + (el.caras.rodapie !== undefined ? ' on' : '')} onClick={() => actualizar((o) => { const z = plantaActiva(o).elementos.find((x) => x.id === el.id); if (z.caras.rodapie !== undefined) delete z.caras.rodapie; else z.caras.rodapie = null; })}>{el.caras.rodapie !== undefined ? `Con rodapié: ${fm(m.perimetro)}` : 'Añadir rodapié (por el perímetro)'}</button>}
         {el.tipoZona === 'falso_techo' && <NumCampo etiqueta="Altura del falso techo (m)" valor={el.cota} cambiar={(v) => cambia('cota', v)} />}
+      </>}
+      {el.tipo === 'pilar' && <>
+        <dl><dt>Medidas</dt><dd>{m.texto}</dd><dt>Superficie de caras</dt><dd className="grande">{fm2(m.superficie)}</dd><dt>Volumen</dt><dd>{fmt(m.volumen, 3)} m³</dd></dl>
+        <div className="fila-campos">
+          <NumCampo etiqueta="Ancho (cm)" valor={Math.round(el.ancho * 100)} cambiar={(v) => cambia('ancho', Math.max(5, v) / 100)} />
+          <NumCampo etiqueta="Fondo (cm)" valor={Math.round(el.fondo * 100)} cambiar={(v) => cambia('fondo', Math.max(5, v) / 100)} />
+          <NumCampo etiqueta="Altura (m)" valor={el.altura} cambiar={(v) => cambia('altura', Math.max(0.1, v))} />
+        </div>
+      </>}
+      {el.tipo === 'escalera' && <>
+        <dl><dt>Medidas</dt><dd>{m.texto}</dd><dt>Contrahuella</dt><dd>{fmt(el.altura / m.peldanos * 100, 1)} cm</dd><dt>Huella</dt><dd>{fmt(m.largo / m.peldanos * 100, 1)} cm</dd></dl>
+        <div className="fila-campos">
+          <NumCampo etiqueta="Ancho (m)" valor={el.ancho} cambiar={(v) => cambia('ancho', Math.max(0.5, v))} />
+          <NumCampo etiqueta="Altura a salvar (m)" valor={el.altura} cambiar={(v) => cambia('altura', Math.max(0.2, v))} />
+        </div>
+      </>}
+      {el.tipo === 'barandilla' && <>
+        <dl><dt>Largo</dt><dd className="grande">{fm(m.largo)}</dd></dl>
+        <NumCampo etiqueta="Altura (m)" valor={el.altura} cambiar={(v) => cambia('altura', Math.max(0.3, v))} />
       </>}
       {el.tipo === 'forjado' && <>
         <dl><dt>Superficie</dt><dd className="grande">{fm2(areaPoligono(el.puntos) * planta.escala ** 2)}</dd></dl>

@@ -2,6 +2,7 @@
 import { useMemo, useState, useRef, useEffect } from 'react';
 import { RAL, RAL_FUENTE } from './ral.js';
 import { CAPITULOS, nombreCapitulo, superficies, nombreElemento, etiquetaCara, medidas } from './modelo.js';
+import { plantaActiva } from './modelo.js';
 import { fmt, fm2, uid, comprimirImagen } from './util.js';
 import { dibujarCelda, APAREJOS } from './texturas.js';
 import { TIPOS_MATERIAL, COLOR_TIPO, deducir, leerPresupuesto } from './presupuesto.js';
@@ -65,10 +66,20 @@ export function PanelCapas({ planta, obra, capas, setCapas }) {
   const alturaMax = planta.altura + 0.4;
   return (
     <div className="panel-cuerpo">
-      <h3>Planta</h3>
-      <div className="fila-capa activa"><span className="nombre">{planta.nombre}</span><span className="cuenta">{planta.elementos.length} elementos</span></div>
+      <h3>Plantas</h3>
+      {[...obra.plantas].sort((a, b) => b.cota - a.cota).map((pl) => {
+        const on = capas.plantas?.[pl.id] !== false;
+        return (
+          <div key={pl.id} className={'fila-capa ' + (on ? 'activa' : '')}>
+            <button className="interruptor" aria-pressed={on} onClick={() => setCapas({ ...capas, plantas: { ...(capas.plantas || {}), [pl.id]: !on } })}>
+              <span className="marca">{on ? 'Sí' : 'No'}</span><span className="nombre">{pl.nombre}{pl.id === planta.id ? ' (activa)' : ''}</span><span className="cuenta">{pl.elementos.length}</span>
+            </button>
+          </div>
+        );
+      })}
+      {obra.plantas.length > 1 && <button className={'btn ancho ' + (capas.soloPlanta ? 'on' : '')} onClick={() => setCapas({ ...capas, soloPlanta: !capas.soloPlanta })}>{capas.soloPlanta ? 'Ver todas las plantas' : `Ver solo ${planta.nombre}`}</button>}
       <label className="campo">
-        <span>Corte por planta {capas.corte == null ? '(sin corte)' : `a ${fmt(capas.corte)} m del suelo`}</span>
+        <span>Corte de {planta.nombre} {capas.corte == null ? '(sin corte)' : `a ${fmt(capas.corte)} m del suelo`}</span>
         <input type="range" min="0.2" max={alturaMax} step="0.05" value={capas.corte ?? alturaMax}
           onChange={(e) => { const v = +e.target.value; setCapas({ ...capas, corte: v >= alturaMax - 0.01 ? null : v }); }} />
       </label>
@@ -100,7 +111,7 @@ export function PanelCapas({ planta, obra, capas, setCapas }) {
           </div>
         );
       })}
-      <button className="btn ancho" onClick={() => setCapas({ capitulos: {}, fases: {}, aislar: null, corte: null, explosion: false })}>Mostrar todo</button>
+      <button className="btn ancho" onClick={() => setCapas({ capitulos: {}, fases: {}, plantas: {}, soloPlanta: false, aislar: null, corte: null, explosion: false })}>Mostrar todo</button>
     </div>
   );
 }
@@ -199,16 +210,28 @@ function MiniTextura({ mat, metros = 1.2, tam = 64 }) {
 // ---------- Superficie seleccionada ----------
 export function PanelSuperficie({ obra, planta, seleccion, setSeleccion, actualizar, irA }) {
   const lista = superficies(planta);
+  const todas = useMemo(() => obra.plantas.flatMap((p) => superficies(p)), [obra.plantas]);
   const el = seleccion && planta.elementos.find((e) => e.id === seleccion.elId);
   const resumen = useMemo(() => {
     const r = new Map();
-    for (const s of lista) {
+    for (const s of todas) {
       const a = s.acabado;
-      const k = !a ? 'Sin acabado' : a.tipo === 'ral' ? `RAL ${a.ral} ${RAL_MAP[a.ral]?.nombre || ''}` : obra.materiales.find((m) => m.id === a.id)?.nombre || 'Material borrado';
-      r.set(k, (r.get(k) || 0) + (s.m2 || 0));
+      let k = 'Sin acabado', pres = null, ud = 'm²';
+      if (a?.tipo === 'ral') k = `RAL ${a.ral} ${RAL_MAP[a.ral]?.nombre || ''}`;
+      if (a?.tipo === 'material') {
+        const m = obra.materiales.find((x) => x.id === a.id);
+        k = m?.nombre || 'Material borrado';
+        if (m?.unidad) ud = m.unidad;
+        if (m?.cantidadPresupuesto != null) pres = m.cantidadPresupuesto;
+      }
+      // cada material se mide en su unidad: m², metros lineales o unidades
+      const v = r.get(k) || { m2: 0, pres, ud };
+      v.m2 += (ud === 'ml' ? s.ml : ud === 'ud' ? s.ud : s.m2) || 0;
+      r.set(k, v);
     }
-    return [...r.entries()].sort((a, b) => b[1] - a[1]);
-  }, [lista, obra.materiales]);
+    return [...r.entries()].sort((a, b) => b[1].m2 - a[1].m2);
+  }, [todas, obra.materiales]);
+  const cant = (v, ud) => (ud === 'm²' ? fm2(v) : ud === 'ml' ? `${fmt(v)} ml` : `${fmt(v, 0)} ud`);
   return (
     <div className="panel-cuerpo">
       {!el && <p className="vacio">Toca una superficie de la maqueta para ver su nombre, sus medidas y su acabado.</p>}
@@ -226,7 +249,7 @@ export function PanelSuperficie({ obra, planta, seleccion, setSeleccion, actuali
               <dt>Acabado</dt><dd><Acabado a={a} obra={obra} /></dd>
             </dl>
             <div className="fila-botones">
-              {a && <button className="btn" onClick={() => actualizar((o) => { o.plantas[0].elementos.find((x) => x.id === el.id).caras[cara] = null; })}>Quitar acabado</button>}
+              {a && <button className="btn" onClick={() => actualizar((o) => { plantaActiva(o).elementos.find((x) => x.id === el.id).caras[cara] = null; })}>Quitar acabado</button>}
               <button className="btn" onClick={() => irA('ral')}>Elegir RAL</button>
               <button className="btn" onClick={() => irA('materiales')}>Elegir material</button>
             </div>
@@ -238,10 +261,16 @@ export function PanelSuperficie({ obra, planta, seleccion, setSeleccion, actuali
       )}
       <h3>Mediciones por acabado</h3>
       <table className="tabla">
-        <thead><tr><th>Acabado</th><th className="num">Superficie</th></tr></thead>
-        <tbody>{resumen.map(([k, v]) => <tr key={k}><td>{k}</td><td className="num">{fm2(v)}</td></tr>)}</tbody>
+        <thead><tr><th>Acabado</th><th className="num">Maqueta</th><th className="num">Presupuesto</th></tr></thead>
+        <tbody>{resumen.map(([k, v]) => {
+          const dif = v.pres != null && v.pres > 0 ? (v.m2 - v.pres) / v.pres : null;
+          return (
+            <tr key={k}><td>{k}</td><td className="num">{cant(v.m2, v.ud)}</td>
+              <td className="num">{v.pres != null ? <>{cant(v.pres, v.ud)}{dif != null && <small className={Math.abs(dif) > 0.05 ? 'dif mal' : 'dif'}>{dif > 0 ? '+' : ''}{fmt(dif * 100, 0)} %</small>}</> : '—'}</td></tr>
+          );
+        })}</tbody>
       </table>
-      <p className="ayuda">Paredes: largo a eje × altura, descontando huecos. Suelos y techos: área del contorno trazado.</p>
+      <p className="ayuda">Todas las plantas. Paredes: largo a eje × altura, descontando huecos. Suelos y techos: área del contorno. Rodapiés y barandillas en metros lineales; carpinterías y pilares por unidades si el material está en «ud». «Presupuesto» es la cantidad de la partida importada (de toda la obra); la diferencia se marca en rojo si pasa del 5 %.</p>
     </div>
   );
 }
@@ -338,7 +367,7 @@ export function ImportarPresupuesto({ cerrar, importar, yaImportados }) {
       if (!r.length) throw new Error('No he encontrado partidas con unidad en ese archivo.');
       setFilas(r);
       // Por defecto marcamos las partidas en m² de acabados (lo más habitual de enseñar a la D.F.)
-      setMarcados(new Set(r.filter((x) => x.ud === 'm²' && /pav|revest|alicat|pint|solad|techo|acab/i.test(x.capitulo + ' ' + x.resumen) && !yaImportados.has(x.codigo)).map((x) => x.codigo)));
+      setMarcados(new Set(r.filter((x) => x.ud === 'm²' && /pav|revest|alicat|pint|solad|techo|acab|enrajol|cel ras|sostre|arrebos|enguix/i.test(x.capitulo + ' ' + x.resumen) && !yaImportados.has(x.codigo)).map((x) => x.codigo)));
     } catch (err) { setError(err.message); }
   };
   const capitulos = filas ? [...new Set(filas.map((f) => f.capitulo))] : [];
@@ -350,7 +379,7 @@ export function ImportarPresupuesto({ cerrar, importar, yaImportados }) {
       return {
         id: uid('mat'), nombre: f.resumen.slice(0, 80), tipo: d.tipo, fabricante: '', referencia: '', piezaAncho: d.piezaAncho, piezaAlto: d.piezaAlto,
         junta: d.aparejo === 'continuo' ? 0 : 2, aparejo: d.aparejo, acabado: '', color: COLOR_TIPO[d.tipo], colorJunta: '#9a9a96', textura: null,
-        unidad: f.ud, partida: `${f.codigo} ${f.resumen}`.slice(0, 140), codigoPartida: f.codigo, capituloPresupuesto: f.capitulo
+        unidad: f.ud, partida: `${f.codigo} ${f.resumen}`.slice(0, 140), codigoPartida: f.codigo, capituloPresupuesto: f.capitulo, cantidadPresupuesto: f.cantidad ?? null
       };
     });
     importar(mats);
@@ -360,7 +389,7 @@ export function ImportarPresupuesto({ cerrar, importar, yaImportados }) {
       <div className="modal grande">
         <h2>Importar materiales del presupuesto</h2>
         {!filas && <>
-          <p>Sube el presupuesto exportado de Presto, Arquímedes u otro programa en formato <b>.bc3</b> (FIEBDC-3), o una hoja <b>Excel / CSV</b> con columnas de código, unidad y resumen.</p>
+          <p>Sube el presupuesto o las mediciones: <b>.bc3</b> (Presto, Arquímedes, TCQ…) o <b>Excel</b>. Del Excel se leen todas las hojas, en castellano o catalán, y la cantidad de cada partida para compararla con lo medido en la maqueta.</p>
           <label className="btn primario ancho subir">Elegir archivo del presupuesto<input type="file" accept=".bc3,.xlsx,.xls,.csv,.ods" onChange={leer} hidden /></label>
           {error && <p className="error">{error}</p>}
         </>}
@@ -378,8 +407,8 @@ export function ImportarPresupuesto({ cerrar, importar, yaImportados }) {
             {visibles.slice(0, 400).map((f) => (
               <label key={f.codigo} className={'fila-import' + (marcados.has(f.codigo) ? ' on' : '')}>
                 <input type="checkbox" checked={marcados.has(f.codigo)} onChange={() => alterna(f.codigo)} />
-                <span className="cod">{f.codigo}</span><span className="ud">{f.ud}</span>
-                <span className="res">{f.resumen}{yaImportados.has(f.codigo) && <em> (ya está en la paleta)</em>}<small>{f.capitulo}</small></span>
+                <span className="cod">{f.codigo}</span><span className="ud">{f.cantidad != null ? `${fmt(f.cantidad)} ` : ''}{f.ud}</span>
+                <span className="res">{f.resumen}{yaImportados.has(f.codigo) && <em> (ya está en la paleta)</em>}<small>{f.hoja ? `${f.hoja} · ` : ''}{f.capitulo}</small></span>
               </label>
             ))}
           </div>

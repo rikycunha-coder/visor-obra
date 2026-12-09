@@ -50,7 +50,7 @@ export const nuevoMuro = (a, b, tipo, altura) => ({
   caras: { A: null, B: null }
 });
 export const nuevoHueco = (muroId, t0, clase) => ({
-  id: uid('h'), tipo: 'hueco', nombre: '', muroId, t0, clase,
+  id: uid('h'), tipo: 'hueco', nombre: '', muroId, t0, clase, codigo: '', persiana: false,
   ancho: clase === 'puerta' ? 0.82 : 1.2, alto: clase === 'puerta' ? 2.1 : 1.2, alfeizar: clase === 'puerta' ? 0 : 0.9,
   capitulo: 'carpinteria', fase: 'Acabados', caras: { marco: null }
 });
@@ -63,14 +63,30 @@ export const nuevoForjado = (puntos, n) => ({
   capitulo: 'estructura', fase: 'Estructura', caras: { sup: null }
 });
 
-export const etiquetaTipo = { muro: 'Muro', hueco: 'Hueco', zona: 'Zona', forjado: 'Forjado' };
-export const etiquetaCara = { A: 'cara A', B: 'cara B', marco: 'carpintería', sup: 'superficie' };
+// Pilar: rectángulo centrado en un punto (medidas en metros), de suelo a techo
+export const nuevoPilar = (centro, ancho, fondo, altura) => ({
+  id: uid('pi'), tipo: 'pilar', nombre: '', centro, ancho, fondo, altura,
+  capitulo: 'estructura', fase: 'Estructura', caras: { sup: null }
+});
+// Barandilla: línea quebrada (metros lineales)
+export const nuevaBarandilla = (puntos, altura = 1.0) => ({
+  id: uid('ba'), tipo: 'barandilla', nombre: '', puntos, altura,
+  capitulo: 'carpinteria', fase: 'Acabados', caras: { sup: null }
+});
+// Escalera de un tramo: de «a» (arranque) a «b» (desembarco), con su ancho; sube la altura de la planta
+export const nuevaEscalera = (a, b, ancho, altura) => ({
+  id: uid('es'), tipo: 'escalera', nombre: '', a, b, ancho, altura,
+  capitulo: 'estructura', fase: 'Estructura', caras: { sup: null }
+});
+
+export const etiquetaTipo = { muro: 'Muro', hueco: 'Hueco', zona: 'Zona', forjado: 'Forjado', pilar: 'Pilar', barandilla: 'Barandilla', escalera: 'Escalera' };
+export const etiquetaCara = { A: 'cara A', B: 'cara B', marco: 'carpintería', sup: 'superficie', rodapie: 'rodapié', persiana: 'persiana' };
 
 export function nombreElemento(el, planta) {
   if (el.nombre) return el.nombre;
   const mismos = planta.elementos.filter((e) => e.tipo === el.tipo);
   const n = mismos.indexOf(el) + 1;
-  if (el.tipo === 'hueco') return `${el.clase === 'puerta' ? 'Puerta' : 'Ventana'} ${n}`;
+  if (el.tipo === 'hueco') return el.codigo ? `${el.codigo} (${el.clase === 'puerta' ? 'puerta' : 'ventana'})` : `${el.clase === 'puerta' ? 'Puerta' : 'Ventana'} ${n}`;
   if (el.tipo === 'muro') return `${TIPOS_MURO.find((t) => t.id === el.tipoMuro)?.nombre || 'Muro'} ${n}`;
   return `${etiquetaTipo[el.tipo]} ${n}`;
 }
@@ -87,11 +103,22 @@ export function medidas(el, planta) {
     const cara = Math.max(0, L * el.altura - huecos);
     return { largo: L, alto: el.altura, espesor: el.espesor, superficie: cara, texto: `${fmtM(L)} × ${fmtM(el.altura)} · e = ${fmtCm(el.espesor)}` };
   }
-  if (el.tipo === 'hueco') return { largo: el.ancho, alto: el.alto, superficie: el.ancho * el.alto, texto: `${fmtM(el.ancho)} × ${fmtM(el.alto)}` };
+  if (el.tipo === 'hueco') return { largo: el.ancho, alto: el.alto, superficie: el.ancho * el.alto, ml: el.ancho, ud: 1, texto: `${fmtM(el.ancho)} × ${fmtM(el.alto)}` };
+  if (el.tipo === 'pilar') return { superficie: 2 * (el.ancho + el.fondo) * el.altura, ud: 1, ml: el.altura, volumen: el.ancho * el.fondo * el.altura, texto: `${fmtCm(el.ancho)} × ${fmtCm(el.fondo)} · h = ${fmtM(el.altura)}` };
+  if (el.tipo === 'barandilla') {
+    const L = el.puntos.reduce((s, p, i) => (i ? s + dist(el.puntos[i - 1], p) : 0), 0) * esc;
+    return { largo: L, ml: L, superficie: L * el.altura, ud: 1, texto: `${fmtM(L)} · h = ${fmtM(el.altura)}` };
+  }
+  if (el.tipo === 'escalera') {
+    const L = dist(el.a, el.b) * esc, n = peldanos(el);
+    return { largo: L, superficie: L * el.ancho, ud: 1, ml: L, peldanos: n, texto: `${n} peldaños · ${fmtM(L)} × ${fmtM(el.ancho)}` };
+  }
   const a = areaPoligono(el.puntos) * esc * esc;
   const per = el.puntos.reduce((s, p, i) => s + dist(p, el.puntos[(i + 1) % el.puntos.length]), 0) * esc;
-  return { superficie: a, texto: `perímetro ${fmtM(per)}` };
+  return { superficie: a, perimetro: per, ml: per, ud: 1, texto: `perímetro ${fmtM(per)}` };
 }
+// peldaños: contrahuella de unos 17,5 cm
+export const peldanos = (el) => Math.max(2, Math.round(el.altura / 0.175));
 const fmtM = (v) => v.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' m';
 const fmtCm = (v) => Math.round(v * 100) + ' cm';
 
@@ -101,7 +128,11 @@ export function superficies(planta) {
   for (const el of planta.elementos) {
     const m = medidas(el, planta);
     for (const cara of Object.keys(el.caras || {})) {
-      out.push({ id: `${el.id}:${cara}`, el, cara, nombre: `${nombreElemento(el, planta)} · ${etiquetaCara[cara]}`, m2: m.superficie, acabado: el.caras[cara] });
+      // cantidad según la unidad: m² de superficie, metros lineales o unidades
+      let q = { m2: m.superficie, ml: m.ml ?? 0, ud: m.ud ?? 1 };
+      if (cara === 'rodapie') q = { m2: 0, ml: m.perimetro, ud: 1 };
+      if (cara === 'persiana') q = { m2: m.superficie, ml: m.largo, ud: 1 };
+      out.push({ id: `${el.id}:${cara}`, el, cara, nombre: `${nombreElemento(el, planta)} · ${etiquetaCara[cara]}`, ...q, acabado: el.caras[cara] });
     }
   }
   return out;
@@ -122,3 +153,20 @@ export function partirMuro(planta, muroId, punto) {
   const corte = t * L * esc;
   for (const h of planta.elementos) if (h.tipo === 'hueco' && h.muroId === m.id && h.t0 >= corte - 0.01) { h.muroId = m2.id; h.t0 = Math.round((h.t0 - corte) * 100) / 100; }
 }
+
+// Cambiar el largo de un muro desde su inicio: el final se desplaza y los muros unidos a él le siguen
+export function cambiarLargo(planta, muroId, largo) {
+  const m = planta.elementos.find((e) => e.id === muroId);
+  const esc = planta.escala;
+  const L = dist(m.a, m.b);
+  if (!m || !esc || L < 1e-6 || largo < 0.1) return;
+  const viejo = [...m.b];
+  const nb = [m.a[0] + (m.b[0] - m.a[0]) / L * largo / esc, m.a[1] + (m.b[1] - m.a[1]) / L * largo / esc];
+  for (const e of planta.elementos) if (e.tipo === 'muro') for (const k of ['a', 'b']) {
+    if (Math.abs(e[k][0] - viejo[0]) < 0.75 && Math.abs(e[k][1] - viejo[1]) < 0.75) e[k] = [...nb];
+  }
+  for (const h of planta.elementos) if (h.tipo === 'hueco' && h.muroId === m.id) h.t0 = Math.max(0, Math.min(h.t0, largo - h.ancho));
+}
+
+// Planta en la que se está trabajando (la obra guarda cuál es)
+export const plantaActiva = (o) => o.plantas.find((p) => p.id === o.plantaActiva) || o.plantas[0];

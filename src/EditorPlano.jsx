@@ -3,7 +3,8 @@
 // Con ratón: clic coloca puntos, arrastrar mueve, rueda hace zoom.
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { dist, proyectar, puntoEnPoligono, areaPoligono, fmt } from './util.js';
-import { partirMuro, nuevoMuro, nuevoHueco, nuevaZona, nuevoForjado, TIPOS_MURO, TIPOS_ZONA, huecosDe } from './modelo.js';
+import { partirMuro, nuevoMuro, nuevoHueco, nuevaZona, nuevoForjado, nuevoPilar, nuevaEscalera, nuevaBarandilla, peldanos, TIPOS_MURO, TIPOS_ZONA, huecosDe } from './modelo.js';
+import { plantaActiva } from './modelo.js';
 
 const COL = {
   cerramientos: '#1d1d1b', tabiqueria: '#55524c', estructura: '#8b1a1a',
@@ -52,6 +53,8 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
     const v = vista.current, tol = SNAP_PX / v.s;
     let mejor = null;
     const prueba = (q) => { const d = dist(p, q); if (d < tol && (!mejor || d < mejor.d)) mejor = { d, q }; };
+    // los pilares suelen ir dentro de los muros: se eligen antes que el muro
+    for (const e of planta.elementos) if (e.tipo === 'pilar' && esc && Math.abs(p[0] - e.centro[0]) <= e.ancho / esc / 2 + tol / 2 && Math.abs(p[1] - e.centro[1]) <= e.fondo / esc / 2 + tol / 2) return e;
     for (const e of planta.elementos) {
       if (e.tipo === 'muro') { prueba(e.a); prueba(e.b); }
       if (e.tipo === 'zona' || e.tipo === 'forjado') e.puntos.forEach(prueba);
@@ -92,6 +95,8 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
         if (r.d < tol + m.espesor / esc / 2) return e; // los huecos tienen prioridad
       }
     }
+    // los pilares suelen ir dentro de los muros: se eligen antes que el muro
+    for (const e of planta.elementos) if (e.tipo === 'pilar' && esc && Math.abs(p[0] - e.centro[0]) <= e.ancho / esc / 2 + tol / 2 && Math.abs(p[1] - e.centro[1]) <= e.fondo / esc / 2 + tol / 2) return e;
     for (const e of planta.elementos) {
       if (e.tipo === 'muro') {
         const r = proyectar(p, e.a, e.b);
@@ -100,9 +105,138 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
       }
     }
     if (mejor) return mejor.e;
+    for (const e of planta.elementos) {
+      if (e.tipo === 'barandilla' && e.puntos.some((q, i) => i && proyectar(p, e.puntos[i - 1], q).d < tol)) return e;
+      if (e.tipo === 'escalera' && esc) { const r = proyectar(p, e.a, e.b); if (r.d <= e.ancho / esc / 2 + tol && r.t >= -0.05 && r.t <= 1.05) return e; }
+    }
     const areas = planta.elementos.filter((e) => (e.tipo === 'zona' || e.tipo === 'forjado') && puntoEnPoligono(p, e.puntos))
       .sort((a, b) => (a.tipo === 'zona' ? 0 : 1) - (b.tipo === 'zona' ? 0 : 1) || areaPoligono(a.puntos) - areaPoligono(b.puntos));
     return areas[0] || null;
+  };
+
+  // ---------- Edición directa, como en los programas de interiorismo ----------
+  // Con «Mover y elegir»: toca un muro y arrastra sus puntos (los muros unidos le siguen),
+  // arrastra el muro entero en paralelo, desliza puertas y ventanas, o mueve esquinas de recintos.
+  const iguales = (p, q) => Math.abs(p[0] - q[0]) < 0.75 && Math.abs(p[1] - q[1]) < 0.75;
+  const extremosEn = (els, q) => {
+    const r = [];
+    for (const e of els) if (e.tipo === 'muro') for (const k of ['a', 'b']) if (iguales(e[k], q)) r.push({ id: e.id, k, p: e[k] });
+    return r;
+  };
+  const empezarEdicion = (pp) => {
+    const el = seleccion && planta.elementos.find((x) => x.id === seleccion.elId);
+    if (!el || !esc) return null;
+    const tol = 28 / vista.current.s;
+    const els = planta.elementos;
+    if (el.tipo === 'muro') {
+      for (const k of ['a', 'b']) if (dist(el[k], pp) < tol) return { modo: 'extremo', el, k, otro: el[k === 'a' ? 'b' : 'a'], unidos: extremosEn(els, el[k]) };
+      const r = proyectar(pp, el.a, el.b);
+      if (r.d < el.espesor / esc / 2 + tol * 0.6) {
+        const unidos = [...extremosEn(els, el.a), ...extremosEn(els, el.b)].filter((u) => u.id !== el.id);
+        // muros que acometen en T a mitad de este: se estiran con él
+        for (const o of els) if (o.tipo === 'muro' && o.id !== el.id) for (const k of ['a', 'b']) {
+          const q = proyectar(o[k], el.a, el.b);
+          if (q.t > 0.01 && q.t < 0.99 && q.d <= el.espesor / esc / 2 + 2 && !unidos.some((u) => u.id === o.id && u.k === k)) unidos.push({ id: o.id, k, p: o[k] });
+        }
+        return { modo: 'muro', el, inicio: pp, unidos };
+      }
+    }
+    if (el.tipo === 'hueco') {
+      const m = els.find((x) => x.id === el.muroId);
+      if (!m) return null;
+      const r = proyectar(pp, m.a, m.b);
+      if (r.d < m.espesor / esc / 2 + tol) return { modo: 'hueco', el, m, t0: el.t0, tIni: r.t };
+    }
+    if (el.tipo === 'pilar' && Math.abs(pp[0] - el.centro[0]) <= el.ancho / esc / 2 + tol && Math.abs(pp[1] - el.centro[1]) <= el.fondo / esc / 2 + tol) return { modo: 'pilar', el, inicio: pp };
+    if (el.tipo === 'escalera') for (const k of ['a', 'b']) if (dist(el[k], pp) < tol) return { modo: 'punta', el, k, otro: el[k === 'a' ? 'b' : 'a'] };
+    if (el.tipo === 'zona' || el.tipo === 'forjado' || el.tipo === 'barandilla') {
+      const i = el.puntos.findIndex((q) => dist(q, pp) < tol);
+      if (i >= 0) return { modo: 'vertice', el, i };
+    }
+    return null;
+  };
+  // imán para el punto arrastrado: a extremos de otros muros y a ángulo recto con el otro extremo
+  const imanEdicion = (p, otro, excluir) => {
+    const tol = SNAP_PX / vista.current.s;
+    let mejor = null;
+    for (const e of st.current.edicion.base) if (e.tipo === 'muro') for (const k of ['a', 'b']) {
+      if (excluir.some((u) => u.id === e.id && u.k === k)) continue;
+      const d = dist(p, e[k]);
+      if (d < tol && (!mejor || d < mejor.d)) mejor = { d, q: e[k] };
+    }
+    if (mejor) return [...mejor.q];
+    if (otro) {
+      const dx = p[0] - otro[0], dy = p[1] - otro[1];
+      const ang = Math.abs(Math.atan2(dy, dx) * 180 / Math.PI) % 90;
+      if (ang < 6 || ang > 84) return Math.abs(dx) > Math.abs(dy) ? [p[0], otro[1]] : [otro[0], p[1]];
+    }
+    return p;
+  };
+  // los huecos de un muro que cambia se quedan donde estaban en el plano
+  const recolocarHuecos = (pl, antes, ahora) => {
+    const L0 = dist(antes.a, antes.b), L1 = dist(ahora.a, ahora.b);
+    if (L0 < 1e-6 || L1 < 1e-6) return;
+    for (const h of pl.elementos) if (h.tipo === 'hueco' && h.muroId === ahora.id) {
+      const tc = (h.t0 + h.ancho / 2) / esc / L0;
+      const w = [antes.a[0] + (antes.b[0] - antes.a[0]) * tc, antes.a[1] + (antes.b[1] - antes.a[1]) * tc];
+      const r = proyectar(w, ahora.a, ahora.b);
+      const Lm = L1 * esc;
+      h.t0 = Math.round(Math.max(0, Math.min(Lm - h.ancho, r.t * Lm - h.ancho / 2)) * 100) / 100;
+    }
+  };
+  const aplicarEdicion = (pp) => {
+    const ed = st.current.edicion;
+    const primero = !ed.movido;
+    ed.movido = true;
+    const base = ed.base;
+    const mover = (pl, lista, f) => {
+      for (const u of lista) {
+        const m = pl.elementos.find((x) => x.id === u.id);
+        const antes = base.find((x) => x.id === u.id);
+        if (!m || !antes) continue;
+        m[u.k] = f(u.p);
+        recolocarHuecos(pl, antes, m);
+      }
+    };
+    if (ed.modo === 'extremo') {
+      const q = imanEdicion(pp, ed.otro, ed.unidos);
+      if (dist(q, ed.otro) * esc < 0.1) return;
+      ed.medida = { a: ed.otro, b: q };
+      actualizar((o) => mover(plantaActiva(o), ed.unidos, () => [...q]), !primero);
+    } else if (ed.modo === 'muro') {
+      const { a, b } = ed.el;
+      const L = dist(a, b), n = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L];
+      let d = (pp[0] - ed.inicio[0]) * n[0] + (pp[1] - ed.inicio[1]) * n[1];
+      d = Math.round(d * esc * 100) / 100 / esc; // pasos de 1 cm
+      ed.medida = { texto: `${d >= 0 ? '+' : '−'}${fmt(Math.abs(d * esc))} m`, en: [(a[0] + b[0]) / 2 + n[0] * d, (a[1] + b[1]) / 2 + n[1] * d] };
+      const f = (p) => [p[0] + n[0] * d, p[1] + n[1] * d];
+      actualizar((o) => {
+        const pl = plantaActiva(o);
+        const m = pl.elementos.find((x) => x.id === ed.el.id);
+        m.a = f(a); m.b = f(b);
+        mover(pl, ed.unidos, f);
+      }, !primero);
+    } else if (ed.modo === 'hueco') {
+      const { m, el } = ed;
+      const L = dist(m.a, m.b) * esc;
+      const r = proyectar(pp, m.a, m.b);
+      const t0 = Math.round(Math.max(0, Math.min(L - el.ancho, ed.t0 + (r.t - ed.tIni) * L)) * 100) / 100;
+      ed.medida = { texto: `${fmt(t0)} m desde el extremo`, en: r.q };
+      actualizar((o) => { const h = plantaActiva(o).elementos.find((x) => x.id === el.id); if (h) h.t0 = t0; }, !primero);
+    } else if (ed.modo === 'pilar') {
+      const c = imanEdicion([ed.el.centro[0] + pp[0] - ed.inicio[0], ed.el.centro[1] + pp[1] - ed.inicio[1]], null, []);
+      actualizar((o) => { const z = plantaActiva(o).elementos.find((x) => x.id === ed.el.id); if (z) z.centro = c; }, !primero);
+    } else if (ed.modo === 'punta') {
+      const q = imanEdicion(pp, ed.otro, []);
+      if (dist(q, ed.otro) * esc < 0.5) return;
+      ed.medida = { a: ed.otro, b: q };
+      actualizar((o) => { const z = plantaActiva(o).elementos.find((x) => x.id === ed.el.id); if (z) z[ed.k] = q; }, !primero);
+    } else if (ed.modo === 'vertice') {
+      const prev = ed.el.puntos[(ed.i + ed.el.puntos.length - 1) % ed.el.puntos.length];
+      const q = imanEdicion(pp, prev, []);
+      actualizar((o) => { const z = plantaActiva(o).elementos.find((x) => x.id === ed.el.id); if (z) z.puntos[ed.i] = q; }, !primero);
+    }
+    repintar.current();
   };
 
   // ---------- Acciones de cada herramienta al colocar un punto ----------
@@ -131,10 +265,16 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
         repintar.current();
         if (r && r.d > 0) {
           const px = dist(a, b);
-          actualizar((o) => { const pl = o.plantas[0]; pl.escala = r.d / px; pl.calibracion = { a, b, distancia: r.d }; });
+          actualizar((o) => { const pl = plantaActiva(o); pl.escala = r.d / px; pl.calibracion = { a, b, distancia: r.d }; });
           avisar(`Escala calibrada: ${fmt(r.d, 2)} m = ${Math.round(px)} píxeles del plano. Ya puedes trazar.`);
         }
       }
+      return;
+    }
+    if (h === 'referencia') {
+      const { p } = imanar(pBruto, null);
+      actualizar((o) => { plantaActiva(o).origen = p; });
+      avisar('Punto de referencia marcado. Marca el mismo punto (por ejemplo, una esquina del núcleo de escalera) en las demás plantas para que queden alineadas.');
       return;
     }
     if (!esc) { avisar('Primero calibra la escala con la herramienta «Calibrar».'); return; }
@@ -144,15 +284,42 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
       const im = imanar(pBruto, prev, true);
       const p = im.p;
       // si el punto cae sobre el eje de otro muro (encuentro en T), ese muro se parte en dos
-      const partir = (o) => { if (im.tipo === 'linea' && im.muroId) partirMuro(o.plantas[0], im.muroId, p); };
+      const partir = (o) => { if (im.tipo === 'linea' && im.muroId) partirMuro(plantaActiva(o), im.muroId, p); };
       if (!c) { if (im.tipo === 'linea') actualizar(partir); setCadena({ tipo: 'muro', puntos: [p] }); return; }
       if (dist(p, prev) * esc < 0.05) return;
       const tipo = TIPOS_MURO.find((t) => t.id === opciones.tipoMuro);
       const m = nuevoMuro(prev, p, tipo, opciones.altura);
-      actualizar((o) => { partir(o); o.plantas[0].elementos.push(m); });
+      actualizar((o) => { partir(o); plantaActiva(o).elementos.push(m); });
       const cerrado = c.puntos.length > 1 && dist(p, c.puntos[0]) < 1e-6;
       setCadena(cerrado ? null : { tipo: 'muro', puntos: [...c.puntos, p] });
       if (cerrado) avisar('Muro cerrado.');
+      return;
+    }
+    if (h === 'pilar') {
+      const { p } = imanar(pBruto, null);
+      const pi = nuevoPilar(p, opciones.pilarAncho, opciones.pilarFondo, planta.altura);
+      actualizar((o) => { plantaActiva(o).elementos.push(pi); });
+      avisar('Pilar colocado. Tócalo con «Mover y elegir» para arrastrarlo o cambiar sus medidas.');
+      return;
+    }
+    if (h === 'escalera') {
+      const c = cadenaRef.current;
+      const prev = c?.puntos.at(-1);
+      const { p } = imanar(pBruto, prev);
+      if (!c) { setCadena({ tipo: 'escalera', puntos: [p] }); return; }
+      if (dist(p, prev) * esc < 0.5) { avisar('El tramo es muy corto: toca más lejos el final de la escalera.'); return; }
+      const e = nuevaEscalera(prev, p, opciones.escaleraAncho, planta.altura);
+      actualizar((o) => { plantaActiva(o).elementos.push(e); });
+      setCadena(null);
+      avisar(`Escalera de ${peldanos(e)} peldaños añadida.`);
+      return;
+    }
+    if (h === 'barandilla') {
+      const c = cadenaRef.current;
+      const prev = c?.puntos.at(-1);
+      const { p } = imanar(pBruto, prev);
+      if (c && dist(p, prev) * esc < 0.05) return;
+      setCadena({ tipo: 'barandilla', puntos: [...(c?.puntos || []), p] });
       return;
     }
     if (h === 'zona' || h === 'forjado') {
@@ -176,7 +343,7 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
       if (h0.ancho > L) h0.ancho = Math.max(0.3, L - 0.1);
       h0.t0 = Math.max(0, Math.min(L - h0.ancho, mejor.r.t * L - h0.ancho / 2));
       h0.t0 = Math.round(h0.t0 * 100) / 100;
-      actualizar((o) => { o.plantas[0].elementos.push(h0); });
+      actualizar((o) => { plantaActiva(o).elementos.push(h0); });
       setSeleccion({ elId: h0.id });
       avisar(`${opciones.tipoHueco === 'puerta' ? 'Puerta' : 'Ventana'} colocada. Ajusta sus medidas en el panel de la derecha.`);
     }
@@ -184,9 +351,15 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
 
   const cerrarPoligono = () => {
     const c = cadenaRef.current;
+    if (c?.tipo === 'barandilla') {
+      if (c.puntos.length < 2) return;
+      actualizar((o) => { plantaActiva(o).elementos.push(nuevaBarandilla(c.puntos, opciones.barandillaAlto)); });
+      setCadena(null);
+      return;
+    }
     if (!c || c.puntos.length < 3) return;
     actualizar((o) => {
-      const pl = o.plantas[0];
+      const pl = plantaActiva(o);
       const n = pl.elementos.filter((e) => e.tipo === c.tipo).length + 1;
       const el = c.tipo === 'zona' ? nuevaZona(c.puntos, TIPOS_ZONA.find((t) => t.id === opciones.tipoZona), n) : nuevoForjado(c.puntos, n);
       if (c.tipo === 'zona' && el.tipoZona === 'falso_techo') el.cota = Math.min(opciones.altura - 0.1, 2.6);
@@ -214,6 +387,7 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.fillStyle = '#e9e6df'; g.fillRect(0, 0, W, H);
     const v = vista.current;
+    v.w = W; v.h = H; // tamaño visible (la detección busca solo en lo que se ve)
     g.save();
     g.translate(v.x, v.y); g.scale(v.s, v.s);
     if (img.current) { g.imageSmoothingQuality = 'high'; g.drawImage(img.current, 0, 0); }
@@ -251,6 +425,53 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
         etiqueta(g, 'B', mid[0] - n[0] * off, mid[1] - n[1] * off, px, '#fff', '#111');
       }
     }
+    // Pilares, escaleras y barandillas
+    if (esc) for (const e of planta.elementos) {
+      const elegido = e.id === sel;
+      if (e.tipo === 'pilar') {
+        const w = e.ancho / esc, d = e.fondo / esc;
+        g.fillStyle = COL.estructura; g.globalAlpha = 0.85; g.fillRect(e.centro[0] - w / 2, e.centro[1] - d / 2, w, d); g.globalAlpha = 1;
+        g.lineWidth = (elegido ? 5 : 2) * px; g.strokeStyle = elegido ? COL.sel : '#111'; g.strokeRect(e.centro[0] - w / 2, e.centro[1] - d / 2, w, d);
+        g.beginPath(); g.moveTo(e.centro[0] - w / 2, e.centro[1] - d / 2); g.lineTo(e.centro[0] + w / 2, e.centro[1] + d / 2); g.moveTo(e.centro[0] + w / 2, e.centro[1] - d / 2); g.lineTo(e.centro[0] - w / 2, e.centro[1] + d / 2); g.stroke();
+      }
+      if (e.tipo === 'barandilla') {
+        g.strokeStyle = elegido ? COL.sel : '#0b62c4'; g.lineWidth = (elegido ? 8 : 5) * px; g.setLineDash([14 * px, 5 * px]);
+        g.beginPath(); e.puntos.forEach((q, i) => (i ? g.lineTo(...q) : g.moveTo(...q))); g.stroke(); g.setLineDash([]);
+      }
+      if (e.tipo === 'escalera') {
+        const L = dist(e.a, e.b), u = [(e.b[0] - e.a[0]) / L, (e.b[1] - e.a[1]) / L], n = [-u[1], u[0]], hw = e.ancho / esc / 2;
+        const esq = (t, k) => [e.a[0] + u[0] * t + n[0] * hw * k, e.a[1] + u[1] * t + n[1] * hw * k];
+        g.fillStyle = 'rgba(139,26,26,0.12)'; g.strokeStyle = elegido ? COL.sel : COL.estructura; g.lineWidth = (elegido ? 5 : 2) * px;
+        g.beginPath(); [esq(0, 1), esq(L, 1), esq(L, -1), esq(0, -1)].forEach((q, i) => (i ? g.lineTo(...q) : g.moveTo(...q))); g.closePath(); g.fill(); g.stroke();
+        const np = peldanos(e);
+        g.lineWidth = 1.5 * px; g.beginPath();
+        for (let i = 1; i < np; i++) { const t = (L * i) / np; g.moveTo(...esq(t, 1)); g.lineTo(...esq(t, -1)); }
+        g.stroke();
+        // flecha de subida
+        g.lineWidth = 3 * px; g.beginPath(); g.moveTo(...e.a); g.lineTo(...e.b);
+        const pt = [e.b[0] - u[0] * 18 * px, e.b[1] - u[1] * 18 * px];
+        g.moveTo(pt[0] + n[0] * 9 * px, pt[1] + n[1] * 9 * px); g.lineTo(...e.b); g.lineTo(pt[0] - n[0] * 9 * px, pt[1] - n[1] * 9 * px); g.stroke();
+      }
+      if (e.tipo === 'hueco' && e.codigo) {
+        const m = planta.elementos.find((x) => x.id === e.muroId);
+        if (m) {
+          const L = dist(m.a, m.b), t = (e.t0 + e.ancho / 2) / esc;
+          const n = [-(m.b[1] - m.a[1]) / L, (m.b[0] - m.a[0]) / L], off = m.espesor / esc / 2 + 16 * px;
+          etiqueta(g, e.codigo, m.a[0] + (m.b[0] - m.a[0]) / L * t + n[0] * off, m.a[1] + (m.b[1] - m.a[1]) / L * t + n[1] * off, px, '#fff', COL[e.clase]);
+        }
+      }
+    }
+    // Asideros del elemento elegido (se pueden arrastrar)
+    if (herramienta === 'mover' && esc) {
+      const el = planta.elementos.find((x) => x.id === sel);
+      const asa = (p) => { g.beginPath(); g.arc(p[0], p[1], 11 * px, 0, Math.PI * 2); g.fillStyle = '#ffc400'; g.fill(); g.lineWidth = 3 * px; g.strokeStyle = '#111'; g.stroke(); };
+      if (el?.tipo === 'muro') { asa(el.a); asa(el.b); }
+      if (el?.tipo === 'zona' || el?.tipo === 'forjado' || el?.tipo === 'barandilla') el.puntos.forEach(asa);
+      if (el?.tipo === 'escalera') { asa(el.a); asa(el.b); }
+      const md = st.current.edicion?.medida;
+      if (md?.a) rotulo(g, `${fmt(dist(md.a, md.b) * esc)} m`, (md.a[0] + md.b[0]) / 2, (md.a[1] + md.b[1]) / 2, px);
+      else if (md?.texto) rotulo(g, md.texto, md.en[0], md.en[1], px);
+    }
     // Propuestas de detección automática
     if (esc) for (const w of propuestas) {
       g.strokeStyle = w.descartada ? 'rgba(120,120,120,0.5)' : COL.prop; g.lineWidth = Math.max(w.espesor / esc, 3 * px);
@@ -263,8 +484,14 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
         g.beginPath(); g.moveTo(...p0); g.lineTo(...p1); g.stroke(); g.globalAlpha = 1;
       }
     }
+    // Punto de referencia para alinear plantas
+    if (planta.origen) {
+      const [ox, oy] = planta.origen, r = 16 * px;
+      g.strokeStyle = '#0a7d32'; g.lineWidth = 3 * px;
+      g.beginPath(); g.arc(ox, oy, r, 0, Math.PI * 2); g.moveTo(ox - r * 1.6, oy); g.lineTo(ox + r * 1.6, oy); g.moveTo(ox, oy - r * 1.6); g.lineTo(ox, oy + r * 1.6); g.stroke();
+    }
     // Calibración guardada
-    if (planta.calibracion && herramienta === 'calibrar') linea(g, planta.calibracion.a, planta.calibracion.b, '#0a7d32', px, `${fmt(planta.calibracion.distancia)} m`);
+    if (planta.calibracion?.a && herramienta === 'calibrar') linea(g, planta.calibracion.a, planta.calibracion.b, '#0a7d32', px, `${fmt(planta.calibracion.distancia)} m`);
     // Cadena en curso
     const cur = st.current.cursor;
     const cad = cadenaRef.current;
@@ -272,9 +499,9 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
       g.strokeStyle = '#ff2d55'; g.lineWidth = 3 * px; g.beginPath();
       cad.puntos.forEach((p, i) => (i ? g.lineTo(...p) : g.moveTo(...p)));
       if (cur) g.lineTo(...cur.p);
-      if (cad.tipo !== 'muro' && cur) g.lineTo(...cad.puntos[0]);
+      if ((cad.tipo === 'zona' || cad.tipo === 'forjado') && cur) g.lineTo(...cad.puntos[0]);
       g.stroke();
-      cad.puntos.forEach((p, i) => punto(g, p, px, i === 0 && cad.tipo !== 'muro' ? '#ff2d55' : '#fff'));
+      cad.puntos.forEach((p, i) => punto(g, p, px, i === 0 && (cad.tipo === 'zona' || cad.tipo === 'forjado') ? '#ff2d55' : '#fff'));
       if (cur && esc) {
         const prev = cad.puntos.at(-1);
         const L = dist(prev, cur.p) * esc;
@@ -326,10 +553,14 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
     if (s.punteros.size === 2) {
       const [a, b] = [...s.punteros.values()];
       s.pinza = { d: dist(a, b), m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], v: { ...vista.current } };
-      s.arrastre = null; s.lupa = null; s.cursor = null; repintar.current();
+      s.arrastre = null; s.lupa = null; s.cursor = null; s.edicion = null; repintar.current();
       return;
     }
     const p = local(ev);
+    if (herramienta === 'mover' && !(ev.pointerType === 'mouse' && ev.button !== 0)) {
+      const ed = empezarEdicion(aPlano(...p));
+      if (ed) { s.edicion = { ...ed, base: planta.elementos, inicioPx: p, movido: false }; s.arrastre = null; return; }
+    }
     s.arrastre = { inicio: p, v: { ...vista.current }, movido: false, tipo: ev.pointerType, boton: ev.button };
     if (ev.pointerType !== 'mouse' && herramienta !== 'mover') {
       s.lupa = p;
@@ -349,6 +580,10 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
       repintar.current();
       return;
     }
+    if (s.edicion) {
+      if (s.edicion.movido || dist(p, s.edicion.inicioPx) > 6) aplicarEdicion(aPlano(...p));
+      return;
+    }
     const ar = s.arrastre;
     const dibujoTactil = ar && ar.tipo !== 'mouse' && herramienta !== 'mover';
     if (ar && !dibujoTactil) {
@@ -365,6 +600,13 @@ export default function EditorPlano({ planta, herramienta, opciones, actualizar,
     const s = st.current;
     s.punteros.delete(ev.pointerId);
     if (s.pinza) { if (s.punteros.size < 2) s.pinza = null; s.arrastre = null; return; }
+    if (s.edicion) {
+      const ed = s.edicion;
+      s.edicion = null;
+      if (!ed.movido) colocar(aPlano(...local(ev)));
+      repintar.current();
+      return;
+    }
     const ar = s.arrastre;
     s.arrastre = null;
     if (!ar) return;

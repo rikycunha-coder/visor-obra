@@ -145,7 +145,7 @@ dd.grande { font-size: 22px; }
 .regla { font-size: 13px; color: var(--gris); }
 .subir { cursor: pointer; }
 .lista-import { max-height: 46dvh; overflow-y: auto; border: 2px solid #ddd; border-radius: 10px; }
-.fila-import { display: grid; grid-template-columns: 36px 90px 44px 1fr; gap: 8px; align-items: center; padding: 8px; border-bottom: 1px solid #eee; cursor: pointer; min-height: 52px; }
+.fila-import { display: grid; grid-template-columns: 36px 80px 90px 1fr; gap: 8px; align-items: center; padding: 8px; border-bottom: 1px solid #eee; cursor: pointer; min-height: 52px; }
 .fila-import.on { background: #fff6d6; }
 .fila-import input { width: 26px; height: 26px; accent-color: var(--tinta); }
 .fila-import .cod { font-size: 13px; color: var(--gris); overflow-wrap: anywhere; }
@@ -179,3 +179,17 @@ dd.grande { font-size: 22px; }
   .dos-col { grid-template-columns: 1fr; }
   .pincel { right: 12px; bottom: 76px; }
 }
+.dif { display: block; font-size: 12px; color: var(--verde); }
+.dif.mal { color: var(--rojo); }
+
+.selector-planta { background: transparent; border: 2px solid #555; border-radius: 8px; color: #fff; font-weight: 800; font-size: 14px; padding: 4px 10px; min-height: 36px; cursor: pointer; text-align: left; margin-top: 2px; }
+.selector-planta small { color: #cfcac0; font-weight: 600; margin-left: 4px; }
+.fila-planta { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.fila-planta .nombre { flex: 1; display: flex; flex-direction: column; align-items: flex-start; min-height: 60px; padding: 8px 12px; border: 2px solid #c9c4b8; border-radius: 12px; background: #fff; cursor: pointer; text-align: left; }
+.fila-planta .nombre span { font-size: 13px; color: var(--gris); font-weight: 600; }
+.fila-planta.activa .nombre { border: 3px solid var(--tinta); box-shadow: inset 8px 0 0 var(--amarillo); }
+/* Paseo en 3D: cruceta grande para usar con guantes */
+.cruceta { position: absolute; left: 16px; bottom: 16px; display: flex; flex-direction: column; align-items: center; gap: 6px; z-index: 5; }
+.cruceta > div { display: flex; gap: 64px; }
+.cruceta .btn-redondo { width: 68px; height: 68px; font-size: 26px; }
+.cruceta small { background: rgba(255,255,255,.9); padding: 4px 8px; border-radius: 6px; font-weight: 600; max-width: 200px; text-align: center; }
